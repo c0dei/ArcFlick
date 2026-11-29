@@ -6,8 +6,10 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -85,6 +87,7 @@ import com.arcflick.ime.model.ArcPreset
 import com.arcflick.ime.model.CandidatePosition
 import com.arcflick.ime.model.FlickPreviewStyle
 import com.arcflick.ime.model.KeyboardFontFamily
+import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardThemePreset
 import com.arcflick.ime.model.KeyboardThemes
 import com.arcflick.ime.ui.theme.ArcFlickTheme
@@ -401,6 +404,27 @@ private fun AppearanceSettingsPage(
   onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
 ) {
   val context = LocalContext.current
+  var importMessage by remember { mutableStateOf<String?>(null) }
+
+  val fontPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      val importedName = KeyboardFontResolver.importCustomFont(context, uri)
+      if (importedName != null) {
+        importMessage = "「$importedName」を読み込みました"
+        onUpdate {
+          it.copy(
+            fontFamily = KeyboardFontFamily.CUSTOM,
+            customFontName = importedName,
+            customFontSeq = it.customFontSeq + 1L,
+          )
+        }
+      } else {
+        importMessage = "フォントファイルの読み込みに失敗しました（.ttf / .otf を選択してください）"
+      }
+    }
+  }
 
   Column(
     modifier = Modifier
@@ -449,26 +473,44 @@ private fun AppearanceSettingsPage(
       )
       KeyboardFontFamily.entries.forEach { family ->
         SettingsDivider()
-        val composeFamily = remember(family) { FontFamily(family.resolveTypeface()) }
+        val hasCustom = KeyboardFontResolver.hasCustomFont(context)
+        val composeFamily = remember(family, config.customFontSeq) {
+          FontFamily(KeyboardFontResolver.resolve(context, family))
+        }
+        val titleText = if (family == KeyboardFontFamily.CUSTOM && config.customFontName.isNotEmpty()) {
+          "カスタム（${config.customFontName}）"
+        } else {
+          family.label
+        }
+        val previewText = when (family) {
+          KeyboardFontFamily.CUSTOM -> if (hasCustom) "あいうえお Abc 123" else "端末内の .ttf / .otf ファイルを選択して適用"
+          else -> "あいうえお Abc 123"
+        }
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .clickable { onUpdate { it.copy(fontFamily = family) } }
+            .clickable {
+              if (family == KeyboardFontFamily.CUSTOM && !hasCustom) {
+                fontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*"))
+              } else {
+                onUpdate { it.copy(fontFamily = family) }
+              }
+            }
             .padding(horizontal = 16.dp, vertical = 13.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = family.label,
+              text = titleText,
               style = MaterialTheme.typography.bodyLarge,
-              fontFamily = composeFamily,
+              fontFamily = if (family == KeyboardFontFamily.CUSTOM && !hasCustom) FontFamily.Default else composeFamily,
               color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-              text = "あいうえお Abc 123",
+              text = previewText,
               style = MaterialTheme.typography.bodyMedium,
-              fontFamily = composeFamily,
+              fontFamily = if (family == KeyboardFontFamily.CUSTOM && !hasCustom) FontFamily.Default else composeFamily,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
@@ -479,6 +521,14 @@ private fun AppearanceSettingsPage(
           )
         }
       }
+      SettingsDivider()
+      SettingsActionRow(
+        title = "フォントファイルを選択（.ttf / .otf）",
+        subtitle = importMessage ?: "端末内の好きなフォントをオフライン読み込み",
+        onClick = {
+          fontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*"))
+        },
+      )
     }
 
     SettingsSectionHeader("キーボードテーマ")
@@ -828,6 +878,11 @@ private fun PrivacySettingsPage(
       SettingsInfoRow(
         title = "かな漢字変換エンジン",
         subtitle = "Google Mozc（OSS / BSD-3-Clause License）を端末内でローカル実行しています。",
+      )
+      SettingsDivider()
+      SettingsInfoRow(
+        title = "同梱フォント",
+        subtitle = "M PLUS Rounded 1c / BIZ UDPGothic / Zen Kaku Gothic New / Shippori Mincho / DotGothic16（SIL Open Font License 1.1）",
       )
       SettingsDivider()
       SettingsInfoRow(

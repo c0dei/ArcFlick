@@ -22,6 +22,7 @@ import com.arcflick.ime.model.InputMode
 import com.arcflick.ime.model.JapaneseFlickLayout
 import com.arcflick.ime.model.KeyAction
 import com.arcflick.ime.model.KeyStyle
+import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
 import kotlin.math.abs
@@ -234,7 +235,7 @@ class ArcKeyboardView @JvmOverloads constructor(
   fun updateConfig(newConfig: ArcConfig) {
     config = newConfig
     val scale = config.fontScalePercent.coerceIn(70, 140) / 100f
-    val tf = config.fontFamily.resolveTypeface()
+    val tf = KeyboardFontResolver.resolve(context, config.fontFamily)
     keyTextPaint.textSize = dp(20f) * scale
     keyTextPaint.typeface = tf
     smallKeyTextPaint.textSize = dp(13.5f) * scale

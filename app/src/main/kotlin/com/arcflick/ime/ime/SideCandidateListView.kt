@@ -14,6 +14,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.arcflick.ime.engine.ConversionCandidate
 import com.arcflick.ime.model.KeyboardFontFamily
+import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
 
@@ -38,8 +39,9 @@ class SideCandidateListView @JvmOverloads constructor(
   private val listContainer: LinearLayout
 
   private var palette: KeyboardPalette = KeyboardThemes.DARK
-  private var fontFamily: KeyboardFontFamily = KeyboardFontFamily.DEFAULT
+  private var fontFamily: KeyboardFontFamily = KeyboardFontFamily.SYSTEM
   private var fontScalePercent: Int = 100
+  private var customFontSeq: Long = 0L
   private var lastCandidates: List<ConversionCandidate> = emptyList()
   private var lastSelectedIndex: Int = 0
   private var alignEnd: Boolean = false
@@ -101,12 +103,13 @@ class SideCandidateListView @JvmOverloads constructor(
     }
   }
 
-  fun applyTypography(newFontFamily: KeyboardFontFamily, newFontScalePercent: Int) {
+  fun applyTypography(newFontFamily: KeyboardFontFamily, newFontScalePercent: Int, newCustomFontSeq: Long = 0L) {
     val clamped = newFontScalePercent.coerceIn(70, 140)
-    if (fontFamily == newFontFamily && fontScalePercent == clamped) return
+    if (fontFamily == newFontFamily && fontScalePercent == clamped && customFontSeq == newCustomFontSeq) return
     fontFamily = newFontFamily
     fontScalePercent = clamped
-    val tf = fontFamily.resolveTypeface()
+    customFontSeq = newCustomFontSeq
+    val tf = KeyboardFontResolver.resolve(context, fontFamily)
     val scaledSize = 15.5f * (fontScalePercent / 100f)
     itemViews.forEach { tv ->
       tv.typeface = tf
@@ -129,7 +132,7 @@ class SideCandidateListView @JvmOverloads constructor(
       itemViews.clear()
       listContainer.removeAllViews()
       val itemGravity = Gravity.CENTER_VERTICAL or if (alignEnd) Gravity.END else Gravity.START
-      val tf = fontFamily.resolveTypeface()
+      val tf = KeyboardFontResolver.resolve(context, fontFamily)
       val scaledSize = 15.5f * (fontScalePercent / 100f)
       candidates.forEachIndexed { index, candidate ->
         val tv = TextView(context).apply {

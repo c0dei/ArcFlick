@@ -15,6 +15,7 @@ import android.view.View
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.arcflick.ime.model.ArcConfig
+import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
 
@@ -206,7 +207,7 @@ class QwertyKeyboardView @JvmOverloads constructor(
   fun updateConfig(newConfig: ArcConfig) {
     config = newConfig
     val scale = config.fontScalePercent.coerceIn(70, 140) / 100f
-    val tf = config.fontFamily.resolveTypeface()
+    val tf = KeyboardFontResolver.resolve(context, config.fontFamily)
     textPaint.textSize = dp(18.5f) * scale
     textPaint.typeface = tf
     fnTextPaint.textSize = dp(13.5f) * scale

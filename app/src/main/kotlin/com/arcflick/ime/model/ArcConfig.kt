@@ -3,24 +3,93 @@ package com.arcflick.ime.model
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
 
-enum class KeyboardFontFamily(val label: String) {
-  DEFAULT("システム標準"),
-  SANS_SERIF("ゴシック（サンセリフ）"),
-  SERIF("明朝（セリフ）"),
-  MONOSPACE("等幅（モノスペース）"),
-  BOLD("太字（ボールド）"),
-  LIGHT("細字（ライト）"),
-  CONDENSED("長体（コンデンス）");
+enum class KeyboardFontFamily(val label: String, val assetPath: String?) {
+  SYSTEM("システム標準", null),
+  M_PLUS_ROUNDED("M PLUS Rounded 1c", "fonts/MPLUSRounded1c-Regular.ttf"),
+  BIZ_UDPGOTHIC("BIZ UDPGothic", "fonts/BIZUDPGothic-Regular.ttf"),
+  ZEN_KAKU_GOTHIC("Zen Kaku Gothic New", "fonts/ZenKakuGothicNew-Regular.ttf"),
+  SHIPPORI_MINCHO("Shippori Mincho", "fonts/ShipporiMincho-Regular.ttf"),
+  DOT_GOTHIC("DotGothic16", "fonts/DotGothic16-Regular.ttf"),
+  CUSTOM("カスタムフォント", null);
+}
 
-  fun resolveTypeface(): Typeface = when (this) {
-    DEFAULT -> Typeface.DEFAULT
-    SANS_SERIF -> Typeface.SANS_SERIF
-    SERIF -> Typeface.SERIF
-    MONOSPACE -> Typeface.MONOSPACE
-    BOLD -> Typeface.DEFAULT_BOLD
-    LIGHT -> Typeface.create("sans-serif-light", Typeface.NORMAL)
-    CONDENSED -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+object KeyboardFontResolver {
+  private const val CUSTOM_FONT_FILENAME = "custom_font.ttf"
+  private val assetCache = mutableMapOf<String, Typeface>()
+  private var customCache: Typeface? = null
+  private var customCacheMtime: Long = -1L
+
+  fun customFontFile(context: Context): File =
+    File(context.applicationContext.filesDir, CUSTOM_FONT_FILENAME)
+
+  fun hasCustomFont(context: Context): Boolean = customFontFile(context).let { it.exists() && it.length() > 0L }
+
+  @Synchronized
+  fun resolve(context: Context, family: KeyboardFontFamily): Typeface {
+    if (family == KeyboardFontFamily.SYSTEM) return Typeface.DEFAULT
+    if (family == KeyboardFontFamily.CUSTOM) {
+      val file = customFontFile(context)
+      if (!file.exists() || file.length() <= 0L) return Typeface.DEFAULT
+      val mtime = file.lastModified()
+      val cached = customCache
+      if (cached != null && customCacheMtime == mtime) return cached
+      return runCatching {
+        Typeface.createFromFile(file).also {
+          customCache = it
+          customCacheMtime = mtime
+        }
+      }.getOrDefault(Typeface.DEFAULT)
+    }
+    val path = family.assetPath ?: return Typeface.DEFAULT
+    assetCache[path]?.let { return it }
+    return runCatching {
+      Typeface.createFromAsset(context.applicationContext.assets, path).also {
+        assetCache[path] = it
+      }
+    }.getOrDefault(Typeface.DEFAULT)
+  }
+
+  /**
+   * 端末から選択した .ttf / .otf ファイルをアプリ専用領域へコピーし、検証できた場合ファイル名を返す。
+   */
+  @Synchronized
+  fun importCustomFont(context: Context, uri: Uri): String? {
+    val appCtx = context.applicationContext
+    val tempFile = File(appCtx.cacheDir, "import_font_tmp.ttf")
+    val destFile = customFontFile(appCtx)
+    return runCatching {
+      appCtx.contentResolver.openInputStream(uri)?.use { input ->
+        tempFile.outputStream().use { output ->
+          input.copyTo(output)
+        }
+      } ?: return null
+
+      // 有効なフォントか事前検証
+      val tf = Typeface.createFromFile(tempFile)
+      if (tf == null || tf == Typeface.DEFAULT) {
+        tempFile.delete()
+        return null
+      }
+
+      tempFile.copyTo(destFile, overwrite = true)
+      tempFile.delete()
+      customCache = Typeface.createFromFile(destFile)
+      customCacheMtime = destFile.lastModified()
+
+      queryDisplayName(appCtx, uri) ?: "custom_font.ttf"
+    }.getOrNull()
+  }
+
+  private fun queryDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+      }
+    }.getOrNull()
   }
 }
 
@@ -122,7 +191,11 @@ data class ArcConfig(
   /** キー・候補・プレビューの文字サイズ倍率（70〜140%）。 */
   val fontScalePercent: Int = 100,
   /** キー・候補・プレビューのフォント種類。 */
-  val fontFamily: KeyboardFontFamily = KeyboardFontFamily.DEFAULT,
+  val fontFamily: KeyboardFontFamily = KeyboardFontFamily.SYSTEM,
+  /** カスタムフォントの表示ファイル名。 */
+  val customFontName: String = "",
+  /** カスタムフォント再読み込みトリガ用カウンタ。 */
+  val customFontSeq: Long = 0L,
   val enableAnimations: Boolean = true,
   val enableLearning: Boolean = true,
 ) {
@@ -159,6 +232,8 @@ data class ArcConfig(
     private const val KEY_OPACITY_PERCENT = "key_opacity_percent"
     private const val KEY_FONT_SCALE_PERCENT = "font_scale_percent"
     private const val KEY_FONT_FAMILY = "font_family"
+    private const val KEY_CUSTOM_FONT_NAME = "custom_font_name"
+    private const val KEY_CUSTOM_FONT_SEQ = "custom_font_seq"
     private const val KEY_ANIMATIONS = "enable_animations"
     private const val KEY_LEARNING = "enable_learning"
 
@@ -201,6 +276,8 @@ data class ArcConfig(
         keyOpacityPercent = p.getInt(KEY_OPACITY_PERCENT, d.keyOpacityPercent).coerceIn(20, 100),
         fontScalePercent = p.getInt(KEY_FONT_SCALE_PERCENT, d.fontScalePercent).coerceIn(70, 140),
         fontFamily = fontFamily,
+        customFontName = p.getString(KEY_CUSTOM_FONT_NAME, d.customFontName) ?: "",
+        customFontSeq = p.getLong(KEY_CUSTOM_FONT_SEQ, d.customFontSeq),
         enableAnimations = p.getBoolean(KEY_ANIMATIONS, d.enableAnimations),
         enableLearning = p.getBoolean(KEY_LEARNING, d.enableLearning),
       )
@@ -228,6 +305,8 @@ data class ArcConfig(
         .putInt(KEY_OPACITY_PERCENT, config.keyOpacityPercent.coerceIn(20, 100))
         .putInt(KEY_FONT_SCALE_PERCENT, config.fontScalePercent.coerceIn(70, 140))
         .putString(KEY_FONT_FAMILY, config.fontFamily.name)
+        .putString(KEY_CUSTOM_FONT_NAME, config.customFontName)
+        .putLong(KEY_CUSTOM_FONT_SEQ, config.customFontSeq)
         .putBoolean(KEY_ANIMATIONS, config.enableAnimations)
         .putBoolean(KEY_LEARNING, config.enableLearning)
         .apply()
