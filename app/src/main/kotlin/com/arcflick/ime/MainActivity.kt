@@ -5,10 +5,20 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,23 +33,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -49,9 +64,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arcflick.ime.engine.UserLearningStore
 import com.arcflick.ime.ime.ArcFlickImeService
@@ -71,19 +95,40 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       ArcFlickTheme {
-        ArcFlickSetupScreen()
+        ArcFlickSettingsApp()
       }
     }
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private enum class SettingsPage(val title: String) {
+  HOME("ArcFlick"),
+  APPEARANCE("テーマと外観"),
+  LAYOUT("レイアウトとサイズ"),
+  CANDIDATES("変換候補と表示"),
+  FLICK("フリックと入力操作"),
+  PRIVACY("学習・プライバシー・情報"),
+}
+
+private enum class CategoryIcon {
+  KEYBOARD,
+  PALETTE,
+  LAYOUT,
+  CANDIDATES,
+  FLICK,
+  SHIELD,
+  RESET,
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ArcFlickSetupScreen() {
+private fun ArcFlickSettingsApp() {
   val context = LocalContext.current
   var config by remember { mutableStateOf(ArcConfig.load(context)) }
+  var currentPage by remember { mutableStateOf(SettingsPage.HOME) }
   var testText by remember { mutableStateOf("") }
   var learningClearedNotice by remember { mutableStateOf(false) }
+  var showResetDialog by remember { mutableStateOf(false) }
 
   DisposableEffect(context) {
     val prefs = ArcConfig.prefs(context)
@@ -96,434 +141,1043 @@ private fun ArcFlickSetupScreen() {
     }
   }
 
+  BackHandler(enabled = currentPage != SettingsPage.HOME) {
+    currentPage = SettingsPage.HOME
+  }
+
   fun update(transform: (ArcConfig) -> ArcConfig) {
     val next = transform(config)
     config = next
     ArcConfig.save(context, next)
   }
 
+  if (showResetDialog) {
+    AlertDialog(
+      onDismissRequest = { showResetDialog = false },
+      title = { Text("設定を初期値に戻す") },
+      text = { Text("テーマ・レイアウト・フリック設定をすべて初期値に戻しますか？（学習履歴は保持されます）") },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            update { ArcConfig() }
+            showResetDialog = false
+          },
+        ) {
+          Text("戻す")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showResetDialog = false }) {
+          Text("キャンセル")
+        }
+      },
+    )
+  }
+
+  val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
   Scaffold(
+    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+    containerColor = MaterialTheme.colorScheme.surface,
     topBar = {
-      TopAppBar(
-        title = { Text("ArcFlick") },
-        actions = {
-          TextButton(onClick = { update { ArcConfig() } }) {
-            Text("初期値に戻す")
-          }
-        },
-      )
+      if (currentPage == SettingsPage.HOME) {
+        LargeTopAppBar(
+          title = {
+            Text(
+              text = currentPage.title,
+              fontWeight = FontWeight.Normal,
+            )
+          },
+          colors = TopAppBarDefaults.largeTopAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+          ),
+          scrollBehavior = scrollBehavior,
+        )
+      } else {
+        TopAppBar(
+          title = {
+            Text(
+              text = currentPage.title,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          },
+          navigationIcon = {
+            IconButton(onClick = { currentPage = SettingsPage.HOME }) {
+              BackArrowIcon(tint = MaterialTheme.colorScheme.onSurface)
+            }
+          },
+          colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+          ),
+        )
+      }
     },
   ) { innerPadding ->
-    Column(
+    AnimatedContent(
+      targetState = currentPage,
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
-        .imePadding()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 16.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-      // 1. セットアップ & 試し打ち
-      SettingsCard(title = "キーボードの有効化と試し打ち") {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Button(
-            onClick = {
-              context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-            },
-            modifier = Modifier.weight(1f),
-          ) {
-            Text("IME設定を開く")
-          }
-          OutlinedButton(
-            onClick = {
-              val imm = context.getSystemService(InputMethodManager::class.java)
-              imm?.showInputMethodPicker()
-            },
-            modifier = Modifier.weight(1f),
-          ) {
-            Text("キーボード切替")
-          }
+        .imePadding(),
+      transitionSpec = {
+        val goingForward = targetState != SettingsPage.HOME
+        if (goingForward) {
+          (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180))) togetherWith
+            (slideOutHorizontally(tween(220)) { -it / 6 } + fadeOut(tween(140)))
+        } else {
+          (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(180))) togetherWith
+            (slideOutHorizontally(tween(220)) { it / 6 } + fadeOut(tween(140)))
         }
+      },
+      label = "settings_page_transition",
+    ) { page ->
+      when (page) {
+        SettingsPage.HOME -> HomeSettingsPage(
+          config = config,
+          testText = testText,
+          onTestTextChange = { testText = it },
+          onOpenImeSettings = {
+            context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+          },
+          onShowImePicker = {
+            val imm = context.getSystemService(InputMethodManager::class.java)
+            imm?.showInputMethodPicker()
+          },
+          onNavigate = { currentPage = it },
+          onRequestReset = { showResetDialog = true },
+        )
 
-        OutlinedTextField(
-          value = testText,
-          onValueChange = { testText = it },
-          modifier = Modifier.fillMaxWidth(),
-          label = { Text("試し打ちエリア（設定変更が即時反映されます）") },
-          minLines = 2,
-          maxLines = 4,
-          trailingIcon = {
-            if (testText.isNotEmpty()) {
-              TextButton(onClick = { testText = "" }) {
-                Text("クリア")
-              }
-            }
+        SettingsPage.APPEARANCE -> AppearanceSettingsPage(
+          config = config,
+          testText = testText,
+          onTestTextChange = { testText = it },
+          onUpdate = ::update,
+        )
+
+        SettingsPage.LAYOUT -> LayoutSettingsPage(
+          config = config,
+          testText = testText,
+          onTestTextChange = { testText = it },
+          onUpdate = ::update,
+        )
+
+        SettingsPage.CANDIDATES -> CandidatesSettingsPage(
+          config = config,
+          testText = testText,
+          onTestTextChange = { testText = it },
+          onUpdate = ::update,
+        )
+
+        SettingsPage.FLICK -> FlickSettingsPage(
+          config = config,
+          testText = testText,
+          onTestTextChange = { testText = it },
+          onUpdate = ::update,
+        )
+
+        SettingsPage.PRIVACY -> PrivacySettingsPage(
+          config = config,
+          learningClearedNotice = learningClearedNotice,
+          onUpdate = ::update,
+          onClearLearning = {
+            UserLearningStore(context).clear()
+            val prefs = ArcConfig.prefs(context)
+            val seq = prefs.getLong(ArcFlickImeService.KEY_LEARNING_CLEAR_SEQ, 0L) + 1L
+            prefs.edit().putLong(ArcFlickImeService.KEY_LEARNING_CLEAR_SEQ, seq).apply()
+            learningClearedNotice = true
           },
         )
       }
-
-      // 2. キーボードテーマ
-      SettingsCard(title = "キーボードテーマ") {
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          KeyboardThemePreset.entries.forEach { theme ->
-            val previewPalette = KeyboardThemes.resolve(context, theme)
-            FilterChip(
-              selected = config.themePreset == theme,
-              onClick = { update { it.copy(themePreset = theme) } },
-              leadingIcon = {
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                  Box(
-                    modifier = Modifier
-                      .size(10.dp)
-                      .clip(CircleShape)
-                      .background(Color(previewPalette.background))
-                      .border(0.8.dp, Color(previewPalette.keyBorder), CircleShape),
-                  )
-                  Box(
-                    modifier = Modifier
-                      .size(10.dp)
-                      .clip(CircleShape)
-                      .background(Color(previewPalette.accent)),
-                  )
-                }
-              },
-              label = { Text(theme.label) },
-            )
-          }
-        }
-
-        SliderRow(
-          label = "キーの不透明度",
-          value = config.keyOpacityPercent.toFloat(),
-          valueRange = 20f..100f,
-          valueText = "${config.keyOpacityPercent}%",
-          onValueChange = { v ->
-            val stepped = ((v / 5f).roundToInt() * 5).coerceIn(20, 100)
-            update { it.copy(keyOpacityPercent = stepped) }
-          },
-        )
-      }
-
-      // 3. レイアウト & サイズ
-      SettingsCard(title = "レイアウト & サイズ") {
-        Text(
-          text = "プリセット",
-          style = MaterialTheme.typography.labelLarge,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          ArcPreset.entries.forEach { preset ->
-            OutlinedButton(onClick = { update { it.applyPreset(preset) } }) {
-              Text(preset.label)
-            }
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          FilterChip(
-            selected = config.isRightHanded,
-            onClick = { update { it.copy(isRightHanded = true) } },
-            label = { Text("右手モード") },
-          )
-          FilterChip(
-            selected = !config.isRightHanded,
-            onClick = { update { it.copy(isRightHanded = false) } },
-            label = { Text("左手モード") },
-          )
-        }
-
-        SliderRow(
-          label = "扇形の傾き（1列あたり）",
-          value = config.columnTiltDeg,
-          valueRange = 0f..8f,
-          valueText = if (config.columnTiltDeg <= 0.2f) {
-            "0.0° (フラット)"
-          } else {
-            String.format(Locale.US, "%.1f° (全体 %.0f°)", config.columnTiltDeg, config.columnTiltDeg * 4f)
-          },
-          onValueChange = { v -> update { it.copy(columnTiltDeg = v) } },
-        )
-
-        if (config.columnTiltDeg <= 0.2f) {
-          ToggleRow(
-            title = "フラット時に画面幅いっぱい（フルサイズ）",
-            subtitle = "通常の横幅いっぱいのフリックキーボードとして使います",
-            checked = config.flatFullWidth,
-            onCheckedChange = { v -> update { it.copy(flatFullWidth = v) } },
-          )
-        }
-
-        if (!(config.columnTiltDeg <= 0.2f && config.flatFullWidth)) {
-          SliderRow(
-            label = "キーの幅",
-            value = config.keyWidthDp,
-            valueRange = 44f..76f,
-            valueText = "${config.keyWidthDp.roundToInt()} dp",
-            onValueChange = { v -> update { it.copy(keyWidthDp = v) } },
-          )
-        }
-
-        SliderRow(
-          label = "キーの高さ",
-          value = config.keyHeightDp,
-          valueRange = 40f..68f,
-          valueText = "${config.keyHeightDp.roundToInt()} dp",
-          onValueChange = { v -> update { it.copy(keyHeightDp = v) } },
-        )
-
-        SliderRow(
-          label = "キー間隔",
-          value = config.keyGapDp,
-          valueRange = 2f..12f,
-          valueText = "${config.keyGapDp.roundToInt()} dp",
-          onValueChange = { v -> update { it.copy(keyGapDp = v) } },
-        )
-
-        SliderRow(
-          label = "端からの横余白",
-          value = config.horizontalMarginDp,
-          valueRange = 0f..36f,
-          valueText = "${config.horizontalMarginDp.roundToInt()} dp",
-          onValueChange = { v -> update { it.copy(horizontalMarginDp = v) } },
-        )
-
-        SliderRow(
-          label = "下端の余白",
-          value = config.bottomMarginDp,
-          valueRange = 0f..40f,
-          valueText = "${config.bottomMarginDp.roundToInt()} dp",
-          onValueChange = { v -> update { it.copy(bottomMarginDp = v) } },
-        )
-      }
-
-      // 4. 変換・フリック・学習
-      SettingsCard(title = "変換・フリック・学習") {
-        Text(
-          text = "変換候補の表示位置",
-          style = MaterialTheme.typography.labelLarge,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          CandidatePosition.entries.forEach { pos ->
-            FilterChip(
-              selected = config.candidatePosition == pos,
-              onClick = { update { it.copy(candidatePosition = pos) } },
-              label = { Text(pos.label) },
-            )
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          FilterChip(
-            selected = config.candidateBarRows == 1,
-            onClick = { update { it.copy(candidateBarRows = 1) } },
-            label = { Text("上部候補: 1段") },
-          )
-          FilterChip(
-            selected = config.candidateBarRows == 2,
-            onClick = { update { it.copy(candidateBarRows = 2) } },
-            label = { Text("上部候補: 2段") },
-          )
-        }
-
-        Text(
-          text = "フリックプレビュー表示",
-          style = MaterialTheme.typography.labelLarge,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          FlickPreviewStyle.entries.forEach { style ->
-            FilterChip(
-              selected = config.flickPreviewStyle == style,
-              onClick = { update { it.copy(flickPreviewStyle = style) } },
-              label = { Text(style.label) },
-            )
-          }
-        }
-
-        SliderRow(
-          label = "フリックプレビューの浮かせ高さ（ボタン上端から）",
-          value = config.flickPreviewOffsetDp.coerceIn(0f, 36f),
-          valueRange = 0f..36f,
-          valueText = "${config.flickPreviewOffsetDp.coerceIn(0f, 36f).roundToInt()} dp",
-          onValueChange = { v -> update { it.copy(flickPreviewOffsetDp = v) } },
-        )
-
-        SliderRow(
-          label = "フリック判定距離",
-          value = config.flickThresholdDp,
-          valueRange = 12f..40f,
-          valueText = "${config.flickThresholdDp.roundToInt()} dp",
-          onValueChange = { v -> update { it.copy(flickThresholdDp = v) } },
-        )
-
-        ToggleRow(
-          title = "扇形の角度に沿ってフリック判定",
-          subtitle = "ON: 各キーの傾きに合わせて判定 / OFF: 画面の上下左右",
-          checked = config.alignFlickToArc,
-          onCheckedChange = { v -> update { it.copy(alignFlickToArc = v) } },
-        )
-
-        ToggleRow(
-          title = "扇形ガイド弧を表示",
-          subtitle = "カーブの曲率ラインをうっすら表示します",
-          checked = config.showThumbGuide,
-          onCheckedChange = { v -> update { it.copy(showThumbGuide = v) } },
-        )
-
-        ToggleRow(
-          title = "キー操作アニメーション",
-          subtitle = "押下バウンス・波紋・プレビューのポップ演出",
-          checked = config.enableAnimations,
-          onCheckedChange = { v -> update { it.copy(enableAnimations = v) } },
-        )
-
-        ToggleRow(
-          title = "入力・変換の学習機能",
-          subtitle = "ON: よく使う変換候補を自動で上位に学習 / OFF: 履歴を記録しない",
-          checked = config.enableLearning,
-          onCheckedChange = { v -> update { it.copy(enableLearning = v) } },
-        )
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          OutlinedButton(
-            onClick = {
-              UserLearningStore(context).clear()
-              val prefs = ArcConfig.prefs(context)
-              val nextSeq = prefs.getInt(ArcFlickImeService.KEY_LEARNING_CLEAR_SEQ, 0) + 1
-              prefs.edit().putInt(ArcFlickImeService.KEY_LEARNING_CLEAR_SEQ, nextSeq).apply()
-              learningClearedNotice = true
-            },
-          ) {
-            Text("学習履歴をリセット")
-          }
-          if (learningClearedNotice) {
-            Text(
-              text = "リセットしました",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.primary,
-            )
-          }
-        }
-      }
-
-      // 5. プライバシー・ライセンス情報
-      SettingsCard(title = "プライバシー・ライセンス") {
-        Text(
-          text = "ArcFlick はインターネット権限（INTERNET）を使用しない完全オフライン設計です。入力内容・クリップボード履歴・学習データは端末内のみに保存されます。",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-          text = "かな漢字変換エンジン: Google Mozc（BSD-3-Clause License）",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-
-      Spacer(modifier = Modifier.height(24.dp))
     }
   }
 }
 
 @Composable
-private fun SettingsCard(
-  title: String,
-  content: @Composable ColumnScope.() -> Unit,
+private fun HomeSettingsPage(
+  config: ArcConfig,
+  testText: String,
+  onTestTextChange: (String) -> Unit,
+  onOpenImeSettings: () -> Unit,
+  onShowImePicker: () -> Unit,
+  onNavigate: (SettingsPage) -> Unit,
+  onRequestReset: () -> Unit,
 ) {
-  Card(
-    modifier = Modifier.fillMaxWidth(),
-    colors = CardDefaults.cardColors(
-      containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    ),
+  val handLabel = if (config.isRightHanded) "右手" else "左手"
+  val tiltSummary = when {
+    config.columnTiltDeg <= 0.2f && config.flatFullWidth -> "フラット（全幅）"
+    config.columnTiltDeg <= 0.2f -> "フラット（片手）"
+    else -> String.format(Locale.US, "傾き %.1f°", config.columnTiltDeg)
+  }
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp, vertical = 4.dp),
   ) {
-    Column(
-      modifier = Modifier.padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Bold,
+    SettingsSectionHeader("キーボードの有効化と試し打ち")
+    SettingsGroup {
+      SettingsActionRow(
+        title = "キーボードを有効にする",
+        subtitle = "システム設定の仮想キーボード一覧を開く",
+        icon = CategoryIcon.KEYBOARD,
+        onClick = onOpenImeSettings,
       )
-      content()
+      SettingsDivider()
+      SettingsActionRow(
+        title = "入力方法を切り替え",
+        subtitle = "ArcFlick を選択",
+        onClick = onShowImePicker,
+      )
+      SettingsDivider()
+      TryOutFieldRow(
+        testText = testText,
+        onTestTextChange = onTestTextChange,
+      )
     }
+
+    SettingsSectionHeader("設定")
+    SettingsGroup {
+      SettingsCategoryRow(
+        icon = CategoryIcon.PALETTE,
+        title = SettingsPage.APPEARANCE.title,
+        subtitle = "${config.themePreset.label} · 不透明度 ${config.keyOpacityPercent}%",
+        onClick = { onNavigate(SettingsPage.APPEARANCE) },
+      )
+      SettingsDivider()
+      SettingsCategoryRow(
+        icon = CategoryIcon.LAYOUT,
+        title = SettingsPage.LAYOUT.title,
+        subtitle = "$handLabel · $tiltSummary · ${config.keyWidthDp.roundToInt()}×${config.keyHeightDp.roundToInt()} dp",
+        onClick = { onNavigate(SettingsPage.LAYOUT) },
+      )
+      SettingsDivider()
+      SettingsCategoryRow(
+        icon = CategoryIcon.CANDIDATES,
+        title = SettingsPage.CANDIDATES.title,
+        subtitle = "${config.candidatePosition.label} · 上部 ${config.candidateBarRows}段",
+        onClick = { onNavigate(SettingsPage.CANDIDATES) },
+      )
+      SettingsDivider()
+      SettingsCategoryRow(
+        icon = CategoryIcon.FLICK,
+        title = SettingsPage.FLICK.title,
+        subtitle = "感度 ${config.flickThresholdDp.roundToInt()} dp · ${config.flickPreviewStyle.label}",
+        onClick = { onNavigate(SettingsPage.FLICK) },
+      )
+      SettingsDivider()
+      SettingsCategoryRow(
+        icon = CategoryIcon.SHIELD,
+        title = SettingsPage.PRIVACY.title,
+        subtitle = if (config.enableLearning) "オフライン学習 ON · 通信権限なし" else "オフライン学習 OFF · 通信権限なし",
+        onClick = { onNavigate(SettingsPage.PRIVACY) },
+      )
+    }
+
+    SettingsSectionHeader("その他")
+    SettingsGroup {
+      SettingsActionRow(
+        title = "設定を初期値に戻す",
+        subtitle = "すべてのレイアウト・外観設定をリセット",
+        icon = CategoryIcon.RESET,
+        onClick = onRequestReset,
+      )
+    }
+
+    Spacer(modifier = Modifier.height(24.dp))
   }
 }
 
 @Composable
-private fun ToggleRow(
+private fun AppearanceSettingsPage(
+  config: ArcConfig,
+  testText: String,
+  onTestTextChange: (String) -> Unit,
+  onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
+) {
+  val context = LocalContext.current
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    SettingsGroup {
+      TryOutFieldRow(testText = testText, onTestTextChange = onTestTextChange)
+    }
+
+    SettingsSectionHeader("透過・アニメーション")
+    SettingsGroup {
+      SettingsSliderRow(
+        title = "キーの不透明度",
+        subtitle = "扇形・フラット・QWERTY のすべてのレイアウトに適用（100% 時でも横候補表示中は自動で半透明）",
+        value = config.keyOpacityPercent.toFloat(),
+        valueRange = 20f..100f,
+        valueText = "${config.keyOpacityPercent}%",
+        onValueChange = { v ->
+          val stepped = ((v / 5f).roundToInt() * 5).coerceIn(20, 100)
+          onUpdate { it.copy(keyOpacityPercent = stepped) }
+        },
+      )
+      SettingsDivider()
+      SettingsSwitchRow(
+        title = "アニメーションを有効化",
+        subtitle = "キー押下・波紋・フリックプレビューを滑らかに表示",
+        checked = config.enableAnimations,
+        onCheckedChange = { v -> onUpdate { it.copy(enableAnimations = v) } },
+      )
+    }
+
+    SettingsSectionHeader("キーボードテーマ")
+    SettingsGroup {
+      KeyboardThemePreset.entries.forEachIndexed { idx, theme ->
+        if (idx > 0) SettingsDivider()
+        val previewPalette = KeyboardThemes.resolve(context, theme)
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onUpdate { it.copy(themePreset = theme) } }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+              modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(Color(previewPalette.background))
+                .border(1.dp, Color(previewPalette.keyBorder), CircleShape),
+            )
+            Box(
+              modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(Color(previewPalette.accent)),
+            )
+          }
+          Spacer(modifier = Modifier.width(14.dp))
+          Text(
+            text = theme.label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+          )
+          RadioButton(
+            selected = config.themePreset == theme,
+            onClick = null,
+          )
+        }
+      }
+    }
+
+    Spacer(modifier = Modifier.height(24.dp))
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LayoutSettingsPage(
+  config: ArcConfig,
+  testText: String,
+  onTestTextChange: (String) -> Unit,
+  onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    SettingsGroup {
+      TryOutFieldRow(testText = testText, onTestTextChange = onTestTextChange)
+    }
+
+    SettingsSectionHeader("プリセット")
+    SettingsGroup {
+      FlowRow(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        ArcPreset.entries.forEach { preset ->
+          FilterChip(
+            selected = false,
+            onClick = { onUpdate { it.applyPreset(preset) } },
+            label = { Text(preset.label) },
+          )
+        }
+      }
+    }
+
+    SettingsSectionHeader("利き手")
+    SettingsGroup {
+      SettingsRadioRow(
+        title = "右手モード",
+        subtitle = "右側にキーボード、左側に空きスペース",
+        selected = config.isRightHanded,
+        onClick = { onUpdate { it.copy(isRightHanded = true) } },
+      )
+      SettingsDivider()
+      SettingsRadioRow(
+        title = "左手モード",
+        subtitle = "左側にキーボード、右側に空きスペース",
+        selected = !config.isRightHanded,
+        onClick = { onUpdate { it.copy(isRightHanded = false) } },
+      )
+    }
+
+    SettingsSectionHeader("形状とサイズ")
+    SettingsGroup {
+      SettingsSliderRow(
+        title = "扇形の傾き（1列あたり）",
+        value = config.columnTiltDeg,
+        valueRange = 0f..8f,
+        valueText = if (config.columnTiltDeg <= 0.2f) {
+          "0.0° (フラット)"
+        } else {
+          String.format(Locale.US, "%.1f° (全体 %.0f°)", config.columnTiltDeg, config.columnTiltDeg * 4f)
+        },
+        onValueChange = { v -> onUpdate { it.copy(columnTiltDeg = v) } },
+      )
+
+      if (config.columnTiltDeg <= 0.2f) {
+        SettingsDivider()
+        SettingsSwitchRow(
+          title = "フラット時に画面幅いっぱい（フルサイズ）",
+          subtitle = "通常の横幅いっぱいのフリックキーボードとして使う",
+          checked = config.flatFullWidth,
+          onCheckedChange = { v -> onUpdate { it.copy(flatFullWidth = v) } },
+        )
+      }
+
+      if (!(config.columnTiltDeg <= 0.2f && config.flatFullWidth)) {
+        SettingsDivider()
+        SettingsSliderRow(
+          title = "キーの幅",
+          value = config.keyWidthDp,
+          valueRange = 44f..76f,
+          valueText = "${config.keyWidthDp.roundToInt()} dp",
+          onValueChange = { v -> onUpdate { it.copy(keyWidthDp = v) } },
+        )
+      }
+
+      SettingsDivider()
+      SettingsSliderRow(
+        title = "キーの高さ",
+        value = config.keyHeightDp,
+        valueRange = 40f..68f,
+        valueText = "${config.keyHeightDp.roundToInt()} dp",
+        onValueChange = { v -> onUpdate { it.copy(keyHeightDp = v) } },
+      )
+
+      SettingsDivider()
+      SettingsSliderRow(
+        title = "キー間隔",
+        value = config.keyGapDp,
+        valueRange = 2f..12f,
+        valueText = "${config.keyGapDp.roundToInt()} dp",
+        onValueChange = { v -> onUpdate { it.copy(keyGapDp = v) } },
+      )
+    }
+
+    SettingsSectionHeader("余白")
+    SettingsGroup {
+      SettingsSliderRow(
+        title = "端からの横余白",
+        value = config.horizontalMarginDp,
+        valueRange = 0f..36f,
+        valueText = "${config.horizontalMarginDp.roundToInt()} dp",
+        onValueChange = { v -> onUpdate { it.copy(horizontalMarginDp = v) } },
+      )
+      SettingsDivider()
+      SettingsSliderRow(
+        title = "下端の余白",
+        value = config.bottomMarginDp,
+        valueRange = 0f..40f,
+        valueText = "${config.bottomMarginDp.roundToInt()} dp",
+        onValueChange = { v -> onUpdate { it.copy(bottomMarginDp = v) } },
+      )
+    }
+
+    Spacer(modifier = Modifier.height(24.dp))
+  }
+}
+
+@Composable
+private fun CandidatesSettingsPage(
+  config: ArcConfig,
+  testText: String,
+  onTestTextChange: (String) -> Unit,
+  onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    SettingsGroup {
+      TryOutFieldRow(testText = testText, onTestTextChange = onTestTextChange)
+    }
+
+    SettingsSectionHeader("変換候補の表示位置")
+    SettingsGroup {
+      CandidatePosition.entries.forEachIndexed { idx, pos ->
+        if (idx > 0) SettingsDivider()
+        val desc = when (pos) {
+          CandidatePosition.TOP -> "上部バーに変換候補を横並び表示"
+          CandidatePosition.SIDE -> "キーボードの背面〜空きスペースに縦並び表示（上部バーはツールボタン専用）"
+          CandidatePosition.BOTH -> "上部バーと横スペースの両方に表示"
+        }
+        SettingsRadioRow(
+          title = pos.label,
+          subtitle = desc,
+          selected = config.candidatePosition == pos,
+          onClick = { onUpdate { it.copy(candidatePosition = pos) } },
+        )
+      }
+    }
+
+    SettingsSectionHeader("上部バーの候補表示行数")
+    SettingsGroup {
+      SettingsRadioRow(
+        title = "1段表示",
+        subtitle = "スリムな 1 行表示（縦スクロールで続きを表示）",
+        selected = config.candidateBarRows == 1,
+        onClick = { onUpdate { it.copy(candidateBarRows = 1) } },
+      )
+      SettingsDivider()
+      SettingsRadioRow(
+        title = "2段表示",
+        subtitle = "一度に多くの候補を一覧表示",
+        selected = config.candidateBarRows == 2,
+        onClick = { onUpdate { it.copy(candidateBarRows = 2) } },
+      )
+    }
+
+    Spacer(modifier = Modifier.height(24.dp))
+  }
+}
+
+@Composable
+private fun FlickSettingsPage(
+  config: ArcConfig,
+  testText: String,
+  onTestTextChange: (String) -> Unit,
+  onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    SettingsGroup {
+      TryOutFieldRow(testText = testText, onTestTextChange = onTestTextChange)
+    }
+
+    SettingsSectionHeader("フリック感度とプレビュー位置")
+    SettingsGroup {
+      SettingsSliderRow(
+        title = "フリック判定距離（感度）",
+        value = config.flickThresholdDp,
+        valueRange = 12f..36f,
+        valueText = "${config.flickThresholdDp.roundToInt()} dp",
+        onValueChange = { v -> onUpdate { it.copy(flickThresholdDp = v) } },
+      )
+      SettingsDivider()
+      SettingsSliderRow(
+        title = "プレビューの位置（キー上端からの余白）",
+        value = config.flickPreviewOffsetDp,
+        valueRange = 0f..36f,
+        valueText = "${config.flickPreviewOffsetDp.roundToInt()} dp",
+        onValueChange = { v -> onUpdate { it.copy(flickPreviewOffsetDp = v) } },
+      )
+    }
+
+    SettingsSectionHeader("フリックプレビューのスタイル")
+    SettingsGroup {
+      FlickPreviewStyle.entries.forEachIndexed { idx, style ->
+        if (idx > 0) SettingsDivider()
+        SettingsRadioRow(
+          title = style.label,
+          selected = config.flickPreviewStyle == style,
+          onClick = { onUpdate { it.copy(flickPreviewStyle = style) } },
+        )
+      }
+    }
+
+    SettingsSectionHeader("フリック補助")
+    SettingsGroup {
+      SettingsSwitchRow(
+        title = "傾きに合わせてフリック方向を回転",
+        subtitle = "扇形の傾きに沿った上下左右でフリックを判定",
+        checked = config.alignFlickToArc,
+        onCheckedChange = { v -> onUpdate { it.copy(alignFlickToArc = v) } },
+      )
+      SettingsDivider()
+      SettingsSwitchRow(
+        title = "親指ガイド弧を表示",
+        subtitle = "扇形の軌道ガイドラインを薄く表示",
+        checked = config.showThumbGuide,
+        onCheckedChange = { v -> onUpdate { it.copy(showThumbGuide = v) } },
+      )
+    }
+
+    Spacer(modifier = Modifier.height(24.dp))
+  }
+}
+
+@Composable
+private fun PrivacySettingsPage(
+  config: ArcConfig,
+  learningClearedNotice: Boolean,
+  onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
+  onClearLearning: () -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    SettingsSectionHeader("入力学習")
+    SettingsGroup {
+      SettingsSwitchRow(
+        title = "オフライン学習を有効化",
+        subtitle = "変換履歴を端末内のみに保存して候補順位を改善（OFF 時はシークレットモード）",
+        checked = config.enableLearning,
+        onCheckedChange = { v -> onUpdate { it.copy(enableLearning = v) } },
+      )
+      SettingsDivider()
+      SettingsActionRow(
+        title = "学習履歴をリセット",
+        subtitle = if (learningClearedNotice) "学習履歴をリセットしました" else "端末内に保存された変換学習データをすべて消去",
+        onClick = onClearLearning,
+      )
+    }
+
+    SettingsSectionHeader("プライバシーとライセンス")
+    SettingsGroup {
+      SettingsInfoRow(
+        title = "完全オフライン動作",
+        subtitle = "ネットワーク権限（INTERNET）を持たず、入力内容・クリップボード履歴・学習データを外部へ送信しません。",
+      )
+      SettingsDivider()
+      SettingsInfoRow(
+        title = "かな漢字変換エンジン",
+        subtitle = "Google Mozc（OSS / BSD-3-Clause License）を端末内でローカル実行しています。",
+      )
+      SettingsDivider()
+      SettingsInfoRow(
+        title = "バージョン",
+        subtitle = "ArcFlick 1.0",
+      )
+    }
+
+    Spacer(modifier = Modifier.height(24.dp))
+  }
+}
+
+/* =========================================================================
+ * Android OS Settings スタイル共通 UI コンポーネント
+ * ========================================================================= */
+
+@Composable
+private fun SettingsSectionHeader(title: String) {
+  Text(
+    text = title,
+    style = MaterialTheme.typography.labelLarge,
+    fontWeight = FontWeight.Medium,
+    color = MaterialTheme.colorScheme.primary,
+    modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
+  )
+}
+
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(24.dp),
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+  ) {
+    Column(content = content)
+  }
+}
+
+@Composable
+private fun SettingsDivider() {
+  HorizontalDivider(
+    modifier = Modifier.padding(horizontal = 16.dp),
+    thickness = 0.5.dp,
+    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+  )
+}
+
+@Composable
+private fun TryOutFieldRow(
+  testText: String,
+  onTestTextChange: (String) -> Unit,
+) {
+  OutlinedTextField(
+    value = testText,
+    onValueChange = onTestTextChange,
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 14.dp, vertical = 12.dp),
+    shape = RoundedCornerShape(16.dp),
+    singleLine = true,
+    label = { Text("試し打ち（設定変更が即時反映）") },
+    trailingIcon = {
+      if (testText.isNotEmpty()) {
+        TextButton(onClick = { onTestTextChange("") }) {
+          Text("クリア")
+        }
+      }
+    },
+  )
+}
+
+@Composable
+private fun SettingsCategoryRow(
+  icon: CategoryIcon,
   title: String,
   subtitle: String,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(horizontal = 16.dp, vertical = 15.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    CategoryBadgeIcon(icon = icon)
+    Spacer(modifier = Modifier.width(16.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      Spacer(modifier = Modifier.height(2.dp))
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+    Spacer(modifier = Modifier.width(8.dp))
+    ChevronRightIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+  }
+}
+
+@Composable
+private fun SettingsActionRow(
+  title: String,
+  subtitle: String? = null,
+  icon: CategoryIcon? = null,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(horizontal = 16.dp, vertical = 15.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (icon != null) {
+      CategoryBadgeIcon(icon = icon)
+      Spacer(modifier = Modifier.width(16.dp))
+    }
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      if (!subtitle.isNullOrEmpty()) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.width(8.dp))
+    ChevronRightIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+  }
+}
+
+@Composable
+private fun SettingsInfoRow(
+  title: String,
+  subtitle: String,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp, vertical = 14.dp),
+  ) {
+    Text(
+      text = title,
+      style = MaterialTheme.typography.bodyLarge,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
+    Spacer(modifier = Modifier.height(3.dp))
+    Text(
+      text = subtitle,
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
+@Composable
+private fun SettingsRadioRow(
+  title: String,
+  subtitle: String? = null,
+  selected: Boolean,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(horizontal = 16.dp, vertical = 13.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      if (!subtitle.isNullOrEmpty()) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.width(12.dp))
+    RadioButton(selected = selected, onClick = null)
+  }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+  title: String,
+  subtitle: String? = null,
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
 ) {
   Row(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onCheckedChange(!checked) }
+      .padding(horizontal = 16.dp, vertical = 13.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-      Text(text = title, style = MaterialTheme.typography.bodyMedium)
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      if (!subtitle.isNullOrEmpty()) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.width(12.dp))
+    Switch(checked = checked, onCheckedChange = onCheckedChange)
+  }
+}
+
+@Composable
+private fun SettingsSliderRow(
+  title: String,
+  subtitle: String? = null,
+  value: Float,
+  valueRange: ClosedFloatingPointRange<Float>,
+  valueText: String,
+  onValueChange: (Float) -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp, vertical = 12.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.weight(1f),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = valueText,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+      )
+    }
+    if (!subtitle.isNullOrEmpty()) {
+      Spacer(modifier = Modifier.height(2.dp))
       Text(
         text = subtitle,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
-    Switch(checked = checked, onCheckedChange = onCheckedChange)
+    Slider(
+      value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+      onValueChange = onValueChange,
+      valueRange = valueRange,
+    )
+  }
+}
+
+/* =========================================================================
+ * 依存ゼロのベクターアイコン（Material You 設定スタイル）
+ * ========================================================================= */
+
+@Composable
+private fun CategoryBadgeIcon(icon: CategoryIcon) {
+  val bg = MaterialTheme.colorScheme.secondaryContainer
+  val fg = MaterialTheme.colorScheme.onSecondaryContainer
+  Box(
+    modifier = Modifier
+      .size(40.dp)
+      .clip(CircleShape)
+      .background(bg),
+    contentAlignment = Alignment.Center,
+  ) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+      val sw = 1.8.dp.toPx()
+      val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+      val w = size.width
+      val h = size.height
+      when (icon) {
+        CategoryIcon.KEYBOARD -> {
+          drawRoundRect(
+            color = fg,
+            topLeft = Offset(w * 0.08f, h * 0.22f),
+            size = Size(w * 0.84f, h * 0.56f),
+            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+            style = stroke,
+          )
+          for (col in 0..3) {
+            val x = w * (0.24f + col * 0.17f)
+            drawCircle(color = fg, radius = sw * 0.65f, center = Offset(x, h * 0.42f))
+          }
+          drawLine(fg, Offset(w * 0.30f, h * 0.62f), Offset(w * 0.70f, h * 0.62f), strokeWidth = sw, cap = StrokeCap.Round)
+        }
+        CategoryIcon.PALETTE -> {
+          drawCircle(color = fg, radius = w * 0.40f, center = Offset(w * 0.5f, h * 0.5f), style = stroke)
+          drawCircle(color = fg, radius = sw * 0.8f, center = Offset(w * 0.36f, h * 0.40f))
+          drawCircle(color = fg, radius = sw * 0.8f, center = Offset(w * 0.56f, h * 0.33f))
+          drawCircle(color = fg, radius = sw * 0.8f, center = Offset(w * 0.65f, h * 0.52f))
+          drawCircle(color = fg, radius = sw * 0.8f, center = Offset(w * 0.42f, h * 0.64f))
+        }
+        CategoryIcon.LAYOUT -> {
+          val s = w * 0.34f
+          val r = CornerRadius(w * 0.08f, w * 0.08f)
+          drawRoundRect(fg, Offset(w * 0.10f, h * 0.10f), Size(s, s), r, style = stroke)
+          drawRoundRect(fg, Offset(w * 0.56f, h * 0.10f), Size(s, s), r, style = stroke)
+          drawRoundRect(fg, Offset(w * 0.10f, h * 0.56f), Size(s, s), r, style = stroke)
+          drawRoundRect(fg, Offset(w * 0.56f, h * 0.56f), Size(s, s), r, style = stroke)
+        }
+        CategoryIcon.CANDIDATES -> {
+          drawLine(fg, Offset(w * 0.14f, h * 0.28f), Offset(w * 0.86f, h * 0.28f), strokeWidth = sw, cap = StrokeCap.Round)
+          drawLine(fg, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.72f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+          drawLine(fg, Offset(w * 0.14f, h * 0.72f), Offset(w * 0.56f, h * 0.72f), strokeWidth = sw, cap = StrokeCap.Round)
+        }
+        CategoryIcon.FLICK -> {
+          drawLine(fg, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.5f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
+          drawLine(fg, Offset(w * 0.14f, h * 0.5f), Offset(w * 0.86f, h * 0.5f), strokeWidth = sw, cap = StrokeCap.Round)
+          drawCircle(fg, radius = w * 0.13f, center = Offset(w * 0.5f, h * 0.5f))
+        }
+        CategoryIcon.SHIELD -> {
+          val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.10f)
+            lineTo(w * 0.84f, h * 0.24f)
+            lineTo(w * 0.84f, h * 0.52f)
+            cubicTo(w * 0.84f, h * 0.74f, w * 0.66f, h * 0.86f, w * 0.50f, h * 0.92f)
+            cubicTo(w * 0.34f, h * 0.86f, w * 0.16f, h * 0.74f, w * 0.16f, h * 0.52f)
+            lineTo(w * 0.16f, h * 0.24f)
+            close()
+          }
+          drawPath(path, color = fg, style = stroke)
+        }
+        CategoryIcon.RESET -> {
+          drawArc(
+            color = fg,
+            startAngle = -50f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(w * 0.14f, h * 0.14f),
+            size = Size(w * 0.72f, h * 0.72f),
+            style = stroke,
+          )
+          val arrow = Path().apply {
+            moveTo(w * 0.62f, h * 0.10f)
+            lineTo(w * 0.78f, h * 0.24f)
+            lineTo(w * 0.58f, h * 0.32f)
+          }
+          drawPath(arrow, color = fg, style = stroke)
+        }
+      }
+    }
   }
 }
 
 @Composable
-private fun SliderRow(
-  label: String,
-  value: Float,
-  valueRange: ClosedFloatingPointRange<Float>,
-  valueText: String,
-  onValueChange: (Float) -> Unit,
-) {
-  Column(modifier = Modifier.fillMaxWidth()) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Text(text = label, style = MaterialTheme.typography.bodyMedium)
-      Text(
-        text = valueText,
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
-      )
+private fun BackArrowIcon(tint: Color) {
+  Canvas(modifier = Modifier.size(22.dp)) {
+    val sw = 2.dp.toPx()
+    val w = size.width
+    val h = size.height
+    drawLine(tint, Offset(w * 0.82f, h * 0.50f), Offset(w * 0.20f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+    val head = Path().apply {
+      moveTo(w * 0.46f, h * 0.22f)
+      lineTo(w * 0.18f, h * 0.50f)
+      lineTo(w * 0.46f, h * 0.78f)
     }
-    Slider(
-      value = value,
-      onValueChange = onValueChange,
-      valueRange = valueRange,
-    )
+    drawPath(head, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+  }
+}
+
+@Composable
+private fun ChevronRightIcon(tint: Color) {
+  Canvas(modifier = Modifier.size(18.dp)) {
+    val sw = 1.8.dp.toPx()
+    val w = size.width
+    val h = size.height
+    val path = Path().apply {
+      moveTo(w * 0.36f, h * 0.20f)
+      lineTo(w * 0.68f, h * 0.50f)
+      lineTo(w * 0.36f, h * 0.80f)
+    }
+    drawPath(path, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
   }
 }
