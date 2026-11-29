@@ -477,15 +477,21 @@ private fun AppearanceSettingsPage(
         val composeFamily = remember(family, config.customFontSeq) {
           FontFamily(KeyboardFontResolver.resolve(context, family))
         }
-        val titleText = if (family == KeyboardFontFamily.CUSTOM && config.customFontName.isNotEmpty()) {
-          "カスタム（${config.customFontName}）"
-        } else {
-          family.label
+        val titleText = when {
+          family == KeyboardFontFamily.CUSTOM && hasCustom && config.customFontName.isNotEmpty() ->
+            "カスタム（${config.customFontName}）"
+          family == KeyboardFontFamily.CUSTOM ->
+            "カスタムフォント（.ttf / .otf）"
+          else -> family.label
         }
-        val previewText = when (family) {
-          KeyboardFontFamily.CUSTOM -> if (hasCustom) "あいうえお Abc 123" else "端末内の .ttf / .otf ファイルを選択して適用"
+        val previewText = when {
+          family == KeyboardFontFamily.CUSTOM && !hasCustom ->
+            importMessage ?: "タップして端末内のフォントファイルを選択"
+          family == KeyboardFontFamily.CUSTOM ->
+            importMessage ?: "あいうえお Abc 123"
           else -> "あいうえお Abc 123"
         }
+        val useDefaultStyle = family == KeyboardFontFamily.CUSTOM && !hasCustom
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -503,32 +509,37 @@ private fun AppearanceSettingsPage(
             Text(
               text = titleText,
               style = MaterialTheme.typography.bodyLarge,
-              fontFamily = if (family == KeyboardFontFamily.CUSTOM && !hasCustom) FontFamily.Default else composeFamily,
+              fontFamily = if (useDefaultStyle) FontFamily.Default else composeFamily,
               color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
               text = previewText,
               style = MaterialTheme.typography.bodyMedium,
-              fontFamily = if (family == KeyboardFontFamily.CUSTOM && !hasCustom) FontFamily.Default else composeFamily,
+              fontFamily = if (useDefaultStyle || importMessage != null && family == KeyboardFontFamily.CUSTOM) {
+                FontFamily.Default
+              } else {
+                composeFamily
+              },
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
-          Spacer(modifier = Modifier.width(12.dp))
+          if (family == KeyboardFontFamily.CUSTOM && hasCustom) {
+            TextButton(
+              onClick = {
+                fontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*"))
+              },
+            ) {
+              Text("変更")
+            }
+          }
+          Spacer(modifier = Modifier.width(4.dp))
           RadioButton(
             selected = config.fontFamily == family,
             onClick = null,
           )
         }
       }
-      SettingsDivider()
-      SettingsActionRow(
-        title = "フォントファイルを選択（.ttf / .otf）",
-        subtitle = importMessage ?: "端末内の好きなフォントをオフライン読み込み",
-        onClick = {
-          fontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*"))
-        },
-      )
     }
 
     SettingsSectionHeader("キーボードテーマ")
