@@ -95,6 +95,8 @@ data class ArcConfig(
   val candidateBarRows: Int = 1,
   val flickPreviewStyle: FlickPreviewStyle = FlickPreviewStyle.SIMPLE,
   val themePreset: KeyboardThemePreset = KeyboardThemePreset.SYSTEM,
+  /** キーの背景不透明度（20〜100%）。全レイアウト（扇形・フラット・QWERTY）に適用される。 */
+  val keyOpacityPercent: Int = 100,
   val enableAnimations: Boolean = true,
   val enableLearning: Boolean = true,
 ) {
@@ -127,6 +129,7 @@ data class ArcConfig(
     private const val KEY_CANDIDATE_ROWS = "candidate_bar_rows"
     private const val KEY_PREVIEW_STYLE = "flick_preview_style"
     private const val KEY_THEME_PRESET = "theme_preset"
+    private const val KEY_OPACITY_PERCENT = "key_opacity_percent"
     private const val KEY_ANIMATIONS = "enable_animations"
     private const val KEY_LEARNING = "enable_learning"
 
@@ -162,6 +165,7 @@ data class ArcConfig(
         candidateBarRows = p.getInt(KEY_CANDIDATE_ROWS, d.candidateBarRows).coerceIn(1, 2),
         flickPreviewStyle = previewStyle,
         themePreset = themePreset,
+        keyOpacityPercent = p.getInt(KEY_OPACITY_PERCENT, d.keyOpacityPercent).coerceIn(20, 100),
         enableAnimations = p.getBoolean(KEY_ANIMATIONS, d.enableAnimations),
         enableLearning = p.getBoolean(KEY_LEARNING, d.enableLearning),
       )
@@ -185,6 +189,7 @@ data class ArcConfig(
         .putInt(KEY_CANDIDATE_ROWS, config.candidateBarRows.coerceIn(1, 2))
         .putString(KEY_PREVIEW_STYLE, config.flickPreviewStyle.name)
         .putString(KEY_THEME_PRESET, config.themePreset.name)
+        .putInt(KEY_OPACITY_PERCENT, config.keyOpacityPercent.coerceIn(20, 100))
         .putBoolean(KEY_ANIMATIONS, config.enableAnimations)
         .putBoolean(KEY_LEARNING, config.enableLearning)
         .apply()

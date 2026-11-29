@@ -276,6 +276,14 @@ class QwertyKeyboardView @JvmOverloads constructor(
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     canvas.drawColor(bgColor)
+    val opacityPct = config.keyOpacityPercent.coerceIn(20, 100)
+    val fillAlpha = (opacityPct * 255 / 100).coerceIn(50, 255)
+    val strokeAlpha = (((opacityPct + 12).coerceAtMost(100)) * 255 / 100).coerceIn(70, 255)
+    keyPaint.alpha = fillAlpha
+    fnPaint.alpha = fillAlpha
+    accentEnterPaint.alpha = fillAlpha
+    strokePaint.alpha = strokeAlpha
+
     val now = SystemClock.uptimeMillis()
     var needsNext = false
     val cr = dp(7f)

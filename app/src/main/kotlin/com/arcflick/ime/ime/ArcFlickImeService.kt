@@ -217,15 +217,8 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     val sideList = SideCandidateListView(this).apply {
       visibility = View.GONE
       onCandidateSelected = { _, candidate -> commitCandidate(candidate) }
-      onToggleExpand = { toggleCandidateGrid() }
-      onToggleCalendar = { toggleCalendarPanel() }
-      onToggleEmoji = { toggleEmojiPanel() }
-      onToggleSymbols = { toggleSymbolPanel() }
-      onToggleClipboard = { toggleClipboardPanel() }
-      onToggleHand = { onToggleHand() }
-      onOpenSettings = { openSettingsActivity() }
       layoutParams = FrameLayout.LayoutParams(
-        dp(84f),
+        dp(220f),
         0,
         Gravity.START or Gravity.TOP,
       )
@@ -329,9 +322,10 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     arcKb.addOnLayoutChangeListener(syncKbOverlayHeight)
     qwertyKb.addOnLayoutChangeListener(syncKbOverlayHeight)
 
+    // 横並び候補はキーボードの背面に配置し、候補表示中はキーを半透明にして全文が透けて見えるようにする
+    kbArea.addView(sideList)
     kbArea.addView(arcKb)
     kbArea.addView(qwertyKb)
-    kbArea.addView(sideList)
     kbArea.addView(gridOverlay)
     kbArea.addView(calPanel)
     kbArea.addView(emojiPanel)
@@ -355,6 +349,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     }
     val palette = KeyboardThemes.resolve(this, config.themePreset)
     currentPalette = palette
+    keyboardAreaFrame?.setBackgroundColor(palette.background)
     candidateBarView?.applyTheme(palette)
     candidateBarView?.setRowCount(config.candidateBarRows)
     arcKeyboardView?.applyTheme(palette)
@@ -395,22 +390,26 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   private fun updateCandidateBarVisibility() {
     val pos = currentConfig.candidatePosition
 
-    // QWERTY 時は横空きスペースがないため上部バーを表示する
-    val showTop = isQwertyMode || pos == CandidatePosition.TOP || pos == CandidatePosition.BOTH
     val showSide = !isQwertyMode && (pos == CandidatePosition.SIDE || pos == CandidatePosition.BOTH)
+    val toolbarOnlyTop = !isQwertyMode && pos == CandidatePosition.SIDE
 
-    candidateBarView?.visibility = if (showTop) View.VISIBLE else View.GONE
+    // 上部バーは常に表示（横のみモード時はツールバー専用として全ボタンを見やすく表示）
+    candidateBarView?.visibility = View.VISIBLE
+    candidateBarView?.setToolbarOnlyMode(toolbarOnlyTop)
     sideCandidateListView?.visibility = if (showSide) View.VISIBLE else View.GONE
-    sideCandidateListView?.setShowMiniToolbar(!showTop)
+    arcKeyboardView?.setSideCandidatesBehind(showSide, currentCandidates.isNotEmpty())
   }
 
   private fun updateSideCandidateLayout(sideWidthPx: Int, isRightHanded: Boolean) {
     val sideView = sideCandidateListView ?: return
-    val clampedWidth = sideWidthPx.coerceIn(dp(64f), dp(140f))
+    // キーボード背面に透けて表示するため、空きスペースだけでなく画面幅の約62%まで広く確保する
+    val desiredWidth = (resources.displayMetrics.widthPixels * 0.62f).toInt()
+      .coerceAtLeast(sideWidthPx.coerceAtLeast(dp(200f)))
     val lp = sideView.layoutParams as? FrameLayout.LayoutParams ?: return
     val desiredGravity = if (isRightHanded) Gravity.START else Gravity.END
-    if (lp.width != clampedWidth || lp.gravity != desiredGravity) {
-      lp.width = clampedWidth
+    sideView.setAlignEnd(!isRightHanded)
+    if (lp.width != desiredWidth || lp.gravity != desiredGravity) {
+      lp.width = desiredWidth
       lp.gravity = desiredGravity
       sideView.layoutParams = lp
     }
@@ -818,6 +817,9 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   private fun syncCandidateViews() {
     candidateBarView?.setCandidates(currentCandidates, selectedCandidateIndex)
     sideCandidateListView?.setCandidates(currentCandidates, selectedCandidateIndex)
+    val pos = currentConfig.candidatePosition
+    val showSide = !isQwertyMode && (pos == CandidatePosition.SIDE || pos == CandidatePosition.BOTH)
+    arcKeyboardView?.setSideCandidatesBehind(showSide, currentCandidates.isNotEmpty())
     if (isCandidateGridExpanded) {
       candidateGridOverlayView?.setCandidates(currentCandidates, selectedCandidateIndex)
     }

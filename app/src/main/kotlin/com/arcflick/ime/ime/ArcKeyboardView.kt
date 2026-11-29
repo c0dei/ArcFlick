@@ -89,6 +89,8 @@ class ArcKeyboardView @JvmOverloads constructor(
   private fun dp(v: Float): Float = v * density
 
   private var navBarBottomInsetPx = 0
+  private var sideCandidatesBehind = false
+  private var sideCandidatesActive = false
   private var guidePivotX = 0f
   private var guidePivotY = 0f
   private var guideRadii: List<Float> = emptyList()
@@ -397,11 +399,34 @@ class ArcKeyboardView @JvmOverloads constructor(
     }
   }
 
+  fun setSideCandidatesBehind(enabled: Boolean, hasCandidates: Boolean) {
+    val active = enabled && hasCandidates
+    if (sideCandidatesBehind == enabled && sideCandidatesActive == active) return
+    sideCandidatesBehind = enabled
+    sideCandidatesActive = active
+    invalidate()
+  }
+
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    canvas.drawColor(bgColor)
+    if (!sideCandidatesBehind) {
+      canvas.drawColor(bgColor)
+    }
 
     if (width == 0 || height == 0) return
+
+    val effectivePercent = if (sideCandidatesActive && config.keyOpacityPercent >= 95) {
+      60
+    } else {
+      config.keyOpacityPercent.coerceIn(20, 100)
+    }
+    val fillAlpha = (effectivePercent * 255 / 100).coerceIn(50, 255)
+    val strokeAlpha = (((effectivePercent + 12).coerceAtMost(100)) * 255 / 100).coerceIn(70, 255)
+    keyFillPaint.alpha = fillAlpha
+    fnKeyFillPaint.alpha = fillAlpha
+    modeAccentFillPaint.alpha = fillAlpha
+    enterAccentFillPaint.alpha = fillAlpha
+    keyStrokePaint.alpha = strokeAlpha
 
     val now = SystemClock.uptimeMillis()
     var needsNextFrame = false

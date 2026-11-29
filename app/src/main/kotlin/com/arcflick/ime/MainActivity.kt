@@ -197,6 +197,17 @@ private fun ArcFlickSetupScreen() {
             )
           }
         }
+
+        SliderRow(
+          label = "キーの不透明度",
+          value = config.keyOpacityPercent.toFloat(),
+          valueRange = 20f..100f,
+          valueText = "${config.keyOpacityPercent}%",
+          onValueChange = { v ->
+            val stepped = ((v / 5f).roundToInt() * 5).coerceIn(20, 100)
+            update { it.copy(keyOpacityPercent = stepped) }
+          },
+        )
       }
 
       // 3. レイアウト & サイズ

@@ -50,6 +50,7 @@ class CandidateBarView @JvmOverloads constructor(
 
   private var palette: KeyboardPalette = KeyboardThemes.DARK
   private var rowCount: Int = 1
+  private var toolbarOnlyMode: Boolean = false
   private var lastCandidates: List<ConversionCandidate> = emptyList()
   private var lastSelectedIndex: Int = 0
   private val chipViews = mutableListOf<TextView>()
@@ -227,8 +228,16 @@ class CandidateBarView @JvmOverloads constructor(
     setCandidates(existing, lastSelectedIndex)
   }
 
+  fun setToolbarOnlyMode(toolbarOnly: Boolean) {
+    if (toolbarOnlyMode == toolbarOnly) return
+    toolbarOnlyMode = toolbarOnly
+    val existing = lastCandidates
+    lastCandidates = emptyList()
+    setCandidates(existing, lastSelectedIndex)
+  }
+
   private fun updateBarHeight(hasCandidates: Boolean) {
-    val desiredH = if (hasCandidates && rowCount == 2) dp(84f) else dp(46f)
+    val desiredH = if (!toolbarOnlyMode && hasCandidates && rowCount == 2) dp(84f) else dp(46f)
     val lp = layoutParams
     if (lp != null && lp.height != desiredH) {
       lp.height = desiredH
@@ -239,6 +248,22 @@ class CandidateBarView @JvmOverloads constructor(
   fun setCandidates(candidates: List<ConversionCandidate>, selectedIndex: Int) {
     lastSelectedIndex = selectedIndex
     updateBarHeight(candidates.isNotEmpty())
+
+    if (toolbarOnlyMode) {
+      lastCandidates = candidates
+      chipViews.clear()
+      flowContainer.removeAllViews()
+      scrollView.visibility = GONE
+      statusText.visibility = VISIBLE
+      expandButton.visibility = if (candidates.isNotEmpty()) VISIBLE else GONE
+      calendarButton.visibility = VISIBLE
+      emojiButton.visibility = VISIBLE
+      symbolButton.visibility = VISIBLE
+      clipboardButton.visibility = VISIBLE
+      handButton.visibility = VISIBLE
+      settingsButton.visibility = VISIBLE
+      return
+    }
 
     if (candidates.isEmpty()) {
       lastCandidates = emptyList()
