@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 外側の扇形アーク（上段のキー群） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M28,68 A48,48 0 0,1 72,26"
+        android:strokeColor="#64748B"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
+
+    <!-- 中段の扇形アーク（メインの親指カーブ） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M37,74 A36,36 0 0,1 75,38"
+        android:strokeColor="#E2E8F0"
+        android:strokeLineCap="round"
+        android:strokeWidth="8.5" />
+
+    <!-- アクティブキーのハイライト円弧（中央アクセント） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46,56 A36,36 0 0,1 61,43"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="10" />
+
+    <!-- 内側の扇形アーク（下段キー群） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48,79 A24,24 0 0,1 77,52"
+        android:strokeColor="#94A3B8"
+        android:strokeLineCap="round"
+        android:strokeWidth="6.5" />
+
+    <!-- 親指のフリック方向を示すドット＆軌跡 -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M73,74 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,69 L53,51"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,50 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+</vector>
