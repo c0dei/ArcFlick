@@ -90,6 +90,7 @@ data class ArcConfig(
   /** キー上端からプレビュー下端までの余白（dp）。全段で均一に適用される。 */
   val flickPreviewOffsetDp: Float = 8f,
   val alignFlickToArc: Boolean = true,
+  val rotatePreviewWithArc: Boolean = false,
   val showThumbGuide: Boolean = false,
   val candidatePosition: CandidatePosition = CandidatePosition.TOP,
   val candidateBarRows: Int = 1,
@@ -124,6 +125,7 @@ data class ArcConfig(
     private const val KEY_FLICK_THRESHOLD = "flick_threshold_dp"
     private const val KEY_PREVIEW_OFFSET = "flick_preview_clearance_dp"
     private const val KEY_ALIGN_FLICK = "align_flick_to_arc"
+    private const val KEY_ROTATE_PREVIEW = "rotate_preview_with_arc"
     private const val KEY_SHOW_GUIDE = "show_thumb_guide"
     private const val KEY_CANDIDATE_POS = "candidate_position"
     private const val KEY_CANDIDATE_ROWS = "candidate_bar_rows"
@@ -160,6 +162,7 @@ data class ArcConfig(
         flickThresholdDp = p.getFloat(KEY_FLICK_THRESHOLD, d.flickThresholdDp),
         flickPreviewOffsetDp = p.getFloat(KEY_PREVIEW_OFFSET, d.flickPreviewOffsetDp),
         alignFlickToArc = p.getBoolean(KEY_ALIGN_FLICK, d.alignFlickToArc),
+        rotatePreviewWithArc = p.getBoolean(KEY_ROTATE_PREVIEW, d.rotatePreviewWithArc),
         showThumbGuide = p.getBoolean(KEY_SHOW_GUIDE, d.showThumbGuide),
         candidatePosition = pos,
         candidateBarRows = p.getInt(KEY_CANDIDATE_ROWS, d.candidateBarRows).coerceIn(1, 2),
@@ -184,6 +187,7 @@ data class ArcConfig(
         .putFloat(KEY_FLICK_THRESHOLD, config.flickThresholdDp)
         .putFloat(KEY_PREVIEW_OFFSET, config.flickPreviewOffsetDp)
         .putBoolean(KEY_ALIGN_FLICK, config.alignFlickToArc)
+        .putBoolean(KEY_ROTATE_PREVIEW, config.rotatePreviewWithArc)
         .putBoolean(KEY_SHOW_GUIDE, config.showThumbGuide)
         .putString(KEY_CANDIDATE_POS, config.candidatePosition.name)
         .putInt(KEY_CANDIDATE_ROWS, config.candidateBarRows.coerceIn(1, 2))

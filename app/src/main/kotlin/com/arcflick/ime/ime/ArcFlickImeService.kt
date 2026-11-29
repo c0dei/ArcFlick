@@ -154,7 +154,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
             keyCenterXInAnchor = keyCenterXInKeyboard,
             keyTopYInAnchor = keyTopYInKeyboard,
             rotationDeg = rotationDeg,
-            alignToArc = currentConfig.alignFlickToArc,
+            rotateWithArc = currentConfig.rotatePreviewWithArc,
             dir = direction,
             style = currentConfig.flickPreviewStyle,
             clearanceDp = currentConfig.flickPreviewOffsetDp.coerceIn(0f, 36f),

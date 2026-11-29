@@ -49,7 +49,7 @@ class FlickPreviewPopup(context: Context) {
     keyCenterXInAnchor: Float,
     keyTopYInAnchor: Float,
     rotationDeg: Float,
-    alignToArc: Boolean,
+    rotateWithArc: Boolean,
     dir: FlickDirection,
     style: FlickPreviewStyle,
     clearanceDp: Float,
@@ -58,15 +58,15 @@ class FlickPreviewPopup(context: Context) {
     if (!anchorView.isAttachedToWindow) return
 
     val (wPx, hPx) = when (style) {
-      FlickPreviewStyle.SIMPLE -> dpInt(72f) to dpInt(76f)
-      FlickPreviewStyle.FIVE_WAY_SQUARE -> dpInt(132f) to dpInt(132f)
-      FlickPreviewStyle.FIVE_WAY_ROUND -> dpInt(144f) to dpInt(144f)
+      FlickPreviewStyle.SIMPLE -> dpInt(84f) to dpInt(84f)
+      FlickPreviewStyle.FIVE_WAY_SQUARE -> dpInt(156f) to dpInt(156f)
+      FlickPreviewStyle.FIVE_WAY_ROUND -> dpInt(148f) to dpInt(148f)
     }
 
     contentView.setFlickState(
       key = key,
       rotationDeg = rotationDeg,
-      alignToArc = alignToArc,
+      rotateWithArc = rotateWithArc,
       dir = dir,
       style = style,
       animate = animate,
@@ -132,7 +132,7 @@ class FlickPreviewPopup(context: Context) {
     private var visibleKey: FlickKey? = null
     private var singleChar: String? = null
     private var keyRotationDeg = 0f
-    private var alignFlickToArc = true
+    private var rotatePreviewWithArc = false
     private var direction = FlickDirection.CENTER
     private var previewStyle = FlickPreviewStyle.SIMPLE
     private var enableAnimations = true
@@ -211,7 +211,7 @@ class FlickPreviewPopup(context: Context) {
     fun setFlickState(
       key: FlickKey,
       rotationDeg: Float,
-      alignToArc: Boolean,
+      rotateWithArc: Boolean,
       dir: FlickDirection,
       style: FlickPreviewStyle,
       animate: Boolean,
@@ -221,7 +221,7 @@ class FlickPreviewPopup(context: Context) {
       visibleKey = key
       singleChar = null
       keyRotationDeg = rotationDeg
-      alignFlickToArc = alignToArc
+      rotatePreviewWithArc = rotateWithArc
       direction = dir
       previewStyle = style
       enableAnimations = animate
@@ -266,7 +266,7 @@ class FlickPreviewPopup(context: Context) {
 
       val single = singleChar
       if (single != null) {
-        drawSimpleCard(canvas, single, cx, cy, popScale)
+        drawSimpleCard(canvas, single, cx, cy, popScale, rotationDeg = 0f)
         return
       }
 
@@ -283,24 +283,34 @@ class FlickPreviewPopup(context: Context) {
         1f
       }
 
+      val appliedRotation = if (rotatePreviewWithArc) keyRotationDeg else 0f
+
       when (previewStyle) {
         FlickPreviewStyle.SIMPLE -> {
-          drawSimpleCard(canvas, key.charFor(direction), cx, cy, popScale * dirPulse)
+          drawSimpleCard(canvas, key.charFor(direction), cx, cy, popScale * dirPulse, appliedRotation)
         }
         FlickPreviewStyle.FIVE_WAY_SQUARE -> {
-          drawSingleBoxFiveWay(canvas, key, cx, cy, popScale, dirPulse)
+          drawSingleBoxFiveWay(canvas, key, cx, cy, popScale, dirPulse, appliedRotation)
         }
         FlickPreviewStyle.FIVE_WAY_ROUND -> {
-          drawRoundFiveWay(canvas, key, cx, cy, popScale, dirPulse)
+          drawRoundFiveWay(canvas, key, cx, cy, popScale, dirPulse, appliedRotation)
         }
       }
     }
 
-    private fun drawSimpleCard(canvas: Canvas, text: String, cx: Float, cy: Float, scale: Float) {
+    private fun drawSimpleCard(
+      canvas: Canvas,
+      text: String,
+      cx: Float,
+      cy: Float,
+      scale: Float,
+      rotationDeg: Float,
+    ) {
       val halfW = dp(30f)
       val halfH = dp(32f)
       canvas.save()
       canvas.translate(cx, cy)
+      if (rotationDeg != 0f) canvas.rotate(rotationDeg)
       canvas.scale(scale, scale)
       cardRect.set(-halfW, -halfH, halfW, halfH)
       canvas.drawRoundRect(cardRect, dp(12f), dp(12f), simpleCardBgPaint)
@@ -317,6 +327,7 @@ class FlickPreviewPopup(context: Context) {
       cy: Float,
       popScale: Float,
       dirPulse: Float,
+      rotationDeg: Float,
     ) {
       val boxHalf = dp(58f)
       val cellStep = dp(35f)
@@ -324,6 +335,7 @@ class FlickPreviewPopup(context: Context) {
 
       canvas.save()
       canvas.translate(cx, cy)
+      if (rotationDeg != 0f) canvas.rotate(rotationDeg)
       canvas.scale(popScale, popScale)
 
       cardRect.set(-boxHalf, -boxHalf, boxHalf, boxHalf)
@@ -365,54 +377,45 @@ class FlickPreviewPopup(context: Context) {
       cy: Float,
       popScale: Float,
       dirPulse: Float,
+      rotationDeg: Float,
     ) {
-      val centerHalf = dp(21f)
-      val petalHalf = dp(17f)
-      val petalOffset = dp(44f)
-
-      val rotRad = if (alignFlickToArc) Math.toRadians(keyRotationDeg.toDouble()) else 0.0
-      val cosR = cos(rotRad).toFloat()
-      val sinR = sin(rotRad).toFloat()
+      val outerRadius = dp(62f)
+      val cellStep = dp(37f)
+      val highlightRadius = dp(18f)
 
       canvas.save()
       canvas.translate(cx, cy)
+      if (rotationDeg != 0f) canvas.rotate(rotationDeg)
       canvas.scale(popScale, popScale)
 
-      canvas.drawCircle(0f, 0f, petalOffset + petalHalf + dp(4f), shadowBgPaint)
+      // 四角型と同じく外枠1枚のみを描画し、文字ごとの個別枠線は描かない
+      canvas.drawCircle(0f, 0f, outerRadius, shadowBgPaint)
+      canvas.drawCircle(0f, 0f, outerRadius, simpleCardStrokePaint)
 
-      val hints = listOf(
-        Triple(FlickDirection.LEFT, -cosR, -sinR),
-        Triple(FlickDirection.UP, sinR, -cosR),
-        Triple(FlickDirection.RIGHT, cosR, sinR),
-        Triple(FlickDirection.DOWN, -sinR, cosR),
+      val slots = listOf(
+        Triple(FlickDirection.CENTER, 0f, 0f),
+        Triple(FlickDirection.LEFT, -cellStep, 0f),
+        Triple(FlickDirection.UP, 0f, -cellStep),
+        Triple(FlickDirection.RIGHT, cellStep, 0f),
+        Triple(FlickDirection.DOWN, 0f, cellStep),
       )
 
-      for ((dir, dx, dy) in hints) {
+      for ((dir, sx, sy) in slots) {
         val ch = key.rawCharFor(dir)
         if (ch.isEmpty()) continue
-        val hx = dx * petalOffset
-        val hy = dy * petalOffset
         val selected = direction == dir
-        val half = if (selected) petalHalf * dirPulse else petalHalf
-
-        canvas.drawCircle(hx, hy, half, if (selected) centerBgPaint else petalBgPaint)
-        canvas.drawCircle(hx, hy, half, if (selected) activeStrokePaint else inactiveStrokePaint)
-
-        petalTextPaint.color = if (selected) palette.textOnAccent else palette.textSecondary
-        petalTextPaint.isFakeBoldText = selected
-        val yOff = -(petalTextPaint.descent() + petalTextPaint.ascent()) * 0.5f
-        canvas.drawText(ch, hx, hy + yOff, petalTextPaint)
+        if (selected) {
+          val r = highlightRadius * dirPulse
+          canvas.drawCircle(sx, sy, r, centerBgPaint)
+          canvas.drawCircle(sx, sy, r, activeStrokePaint)
+        }
+        val tp = if (selected) mainTextPaint else petalTextPaint.apply {
+          color = palette.textSecondary
+          isFakeBoldText = false
+        }
+        val yOff = -(tp.descent() + tp.ascent()) * 0.5f
+        canvas.drawText(ch, sx, sy + yOff, tp)
       }
-
-      val selectedChar = key.charFor(direction)
-      val cHalf = centerHalf * (if (direction == FlickDirection.CENTER) dirPulse else 1f)
-      val centerSelected = direction == FlickDirection.CENTER
-      canvas.drawCircle(0f, 0f, cHalf, if (centerSelected) centerBgPaint else simpleCardBgPaint)
-      canvas.drawCircle(0f, 0f, cHalf, activeStrokePaint)
-      mainTextPaint.color = if (centerSelected) palette.textOnAccent else palette.textPrimary
-      val mainYOff = -(mainTextPaint.descent() + mainTextPaint.ascent()) * 0.5f
-      canvas.drawText(selectedChar, 0f, mainYOff, mainTextPaint)
-      mainTextPaint.color = palette.textOnAccent
 
       canvas.restore()
     }

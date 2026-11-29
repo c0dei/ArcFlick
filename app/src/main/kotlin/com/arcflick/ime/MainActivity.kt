@@ -715,6 +715,13 @@ private fun FlickSettingsPage(
     SettingsSectionHeader("フリック補助")
     SettingsGroup {
       SettingsSwitchRow(
+        title = "プレビューをキーボードに合わせて傾ける",
+        subtitle = "丸型・四角型・シンプルのプレビューをキーの傾きに合わせて回転",
+        checked = config.rotatePreviewWithArc,
+        onCheckedChange = { v -> onUpdate { it.copy(rotatePreviewWithArc = v) } },
+      )
+      SettingsDivider()
+      SettingsSwitchRow(
         title = "傾きに合わせてフリック方向を回転",
         subtitle = "扇形の傾きに沿った上下左右でフリックを判定",
         checked = config.alignFlickToArc,
