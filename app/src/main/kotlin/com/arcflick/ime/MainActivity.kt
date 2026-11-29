@@ -179,10 +179,12 @@ private fun ArcFlickSettingsApp() {
     )
   }
 
-  val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+  val homeScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+  val subScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+  val activeScrollBehavior = if (currentPage == SettingsPage.HOME) homeScrollBehavior else subScrollBehavior
 
   Scaffold(
-    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+    modifier = Modifier.nestedScroll(activeScrollBehavior.nestedScrollConnection),
     containerColor = MaterialTheme.colorScheme.surface,
     topBar = {
       if (currentPage == SettingsPage.HOME) {
@@ -193,11 +195,11 @@ private fun ArcFlickSettingsApp() {
               fontWeight = FontWeight.Normal,
             )
           },
-          colors = TopAppBarDefaults.largeTopAppBarColors(
+          colors = TopAppBarDefaults.topAppBarColors(
             containerColor = MaterialTheme.colorScheme.surface,
             scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
           ),
-          scrollBehavior = scrollBehavior,
+          scrollBehavior = homeScrollBehavior,
         )
       } else {
         TopAppBar(
@@ -217,6 +219,7 @@ private fun ArcFlickSettingsApp() {
             containerColor = MaterialTheme.colorScheme.surface,
             scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
           ),
+          scrollBehavior = subScrollBehavior,
         )
       }
     },
@@ -615,8 +618,13 @@ private fun LayoutSettingsPage(
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         ArcPreset.entries.forEach { preset ->
+          val isActive = kotlin.math.abs(config.columnTiltDeg - preset.columnTiltDeg) < 0.15f &&
+            kotlin.math.abs(config.keyWidthDp - preset.keyWidthDp) < 0.5f &&
+            kotlin.math.abs(config.keyHeightDp - preset.keyHeightDp) < 0.5f &&
+            kotlin.math.abs(config.keyGapDp - preset.keyGapDp) < 0.5f &&
+            config.flatFullWidth == preset.flatFullWidth
           FilterChip(
-            selected = false,
+            selected = isActive,
             onClick = { onUpdate { it.applyPreset(preset) } },
             label = { Text(preset.label) },
           )

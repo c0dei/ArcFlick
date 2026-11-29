@@ -360,6 +360,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     sideCandidateListView?.applyTheme(palette)
     sideCandidateListView?.applyTypography(config.fontFamily, config.fontScalePercent, config.customFontSeq)
     candidateGridOverlayView?.applyTheme(palette)
+    candidateGridOverlayView?.applyTypography(config.fontFamily, config.fontScalePercent, config.customFontSeq)
     calendarPanelView?.applyTheme(palette)
     emojiPanelView?.applyTheme(palette)
     symbolPanelView?.applyTheme(palette)

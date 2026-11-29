@@ -17,8 +17,6 @@ import com.arcflick.ime.model.KeyboardFontFamily
 import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * 非タッチ透過 PopupWindow を使ってキーボード外（上部）にもはみ出して描画できるフリックプレビュー。

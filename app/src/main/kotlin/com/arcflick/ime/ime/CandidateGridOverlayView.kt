@@ -1,7 +1,6 @@
 package com.arcflick.ime.ime
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.view.Gravity
@@ -12,6 +11,8 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.arcflick.ime.engine.ConversionCandidate
+import com.arcflick.ime.model.KeyboardFontFamily
+import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
 
@@ -30,6 +31,9 @@ class CandidateGridOverlayView @JvmOverloads constructor(
   private fun dp(v: Float): Int = (v * density).toInt()
 
   private var palette: KeyboardPalette = KeyboardThemes.DARK
+  private var fontFamily: KeyboardFontFamily = KeyboardFontFamily.SYSTEM
+  private var fontScalePercent: Int = 100
+  private var customFontSeq: Long = 0L
   private val header: LinearLayout
   private val titleView: TextView
   private val closeBtn: TextView
@@ -96,12 +100,25 @@ class CandidateGridOverlayView @JvmOverloads constructor(
     }
   }
 
+  fun applyTypography(newFontFamily: KeyboardFontFamily, newFontScalePercent: Int, newCustomFontSeq: Long = 0L) {
+    val clamped = newFontScalePercent.coerceIn(70, 140)
+    if (fontFamily == newFontFamily && fontScalePercent == clamped && customFontSeq == newCustomFontSeq) return
+    fontFamily = newFontFamily
+    fontScalePercent = clamped
+    customFontSeq = newCustomFontSeq
+    if (lastCandidates.isNotEmpty()) {
+      setCandidates(lastCandidates, lastSelectedIndex)
+    }
+  }
+
   fun setCandidates(candidates: List<ConversionCandidate>, selectedIndex: Int) {
     lastCandidates = candidates
     lastSelectedIndex = selectedIndex
     rowsContainer.removeAllViews()
     if (candidates.isEmpty()) return
 
+    val tf = KeyboardFontResolver.resolve(context, fontFamily)
+    val scaledSize = 16f * (fontScalePercent / 100f)
     val columns = 3
     var i = 0
     while (i < candidates.size) {
@@ -121,7 +138,8 @@ class CandidateGridOverlayView @JvmOverloads constructor(
           val isSelected = idx == selectedIndex
           val cell = TextView(context).apply {
             text = cand.text
-            textSize = 16f
+            textSize = scaledSize
+            typeface = tf
             setTextColor(if (isSelected) palette.textOnAccent else palette.textPrimary)
             gravity = Gravity.CENTER
             setPadding(dp(8f), dp(10f), dp(8f), dp(10f))
