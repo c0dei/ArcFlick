@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +84,7 @@ import com.arcflick.ime.model.ArcConfig
 import com.arcflick.ime.model.ArcPreset
 import com.arcflick.ime.model.CandidatePosition
 import com.arcflick.ime.model.FlickPreviewStyle
+import com.arcflick.ime.model.KeyboardFontFamily
 import com.arcflick.ime.model.KeyboardThemePreset
 import com.arcflick.ime.model.KeyboardThemes
 import com.arcflick.ime.ui.theme.ArcFlickTheme
@@ -344,7 +346,7 @@ private fun HomeSettingsPage(
       SettingsCategoryRow(
         icon = CategoryIcon.PALETTE,
         title = SettingsPage.APPEARANCE.title,
-        subtitle = "${config.themePreset.label} · 不透明度 ${config.keyOpacityPercent}%",
+        subtitle = "${config.themePreset.label} · ${config.fontFamily.label} · 文字 ${config.fontScalePercent}%",
         onClick = { onNavigate(SettingsPage.APPEARANCE) },
       )
       SettingsDivider()
@@ -430,6 +432,53 @@ private fun AppearanceSettingsPage(
         checked = config.enableAnimations,
         onCheckedChange = { v -> onUpdate { it.copy(enableAnimations = v) } },
       )
+    }
+
+    SettingsSectionHeader("文字サイズとフォント")
+    SettingsGroup {
+      SettingsSliderRow(
+        title = "文字サイズ",
+        subtitle = "キー・変換候補・フリックプレビューの文字サイズ倍率",
+        value = config.fontScalePercent.toFloat(),
+        valueRange = 70f..140f,
+        valueText = "${config.fontScalePercent}%",
+        onValueChange = { v ->
+          val stepped = ((v / 5f).roundToInt() * 5).coerceIn(70, 140)
+          onUpdate { it.copy(fontScalePercent = stepped) }
+        },
+      )
+      KeyboardFontFamily.entries.forEach { family ->
+        SettingsDivider()
+        val composeFamily = remember(family) { FontFamily(family.resolveTypeface()) }
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onUpdate { it.copy(fontFamily = family) } }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = family.label,
+              style = MaterialTheme.typography.bodyLarge,
+              fontFamily = composeFamily,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = "あいうえお Abc 123",
+              style = MaterialTheme.typography.bodyMedium,
+              fontFamily = composeFamily,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          RadioButton(
+            selected = config.fontFamily == family,
+            onClick = null,
+          )
+        }
+      }
     }
 
     SettingsSectionHeader("キーボードテーマ")

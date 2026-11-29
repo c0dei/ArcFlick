@@ -233,6 +233,14 @@ class ArcKeyboardView @JvmOverloads constructor(
 
   fun updateConfig(newConfig: ArcConfig) {
     config = newConfig
+    val scale = config.fontScalePercent.coerceIn(70, 140) / 100f
+    val tf = config.fontFamily.resolveTypeface()
+    keyTextPaint.textSize = dp(20f) * scale
+    keyTextPaint.typeface = tf
+    smallKeyTextPaint.textSize = dp(13.5f) * scale
+    smallKeyTextPaint.typeface = tf
+    subLabelTextPaint.textSize = dp(9.5f) * scale
+    subLabelTextPaint.typeface = tf
     rebuildKeys()
     requestLayout()
     recomputeGeometry()

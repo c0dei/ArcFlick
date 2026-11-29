@@ -2,6 +2,27 @@ package com.arcflick.ime.model
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Typeface
+
+enum class KeyboardFontFamily(val label: String) {
+  DEFAULT("システム標準"),
+  SANS_SERIF("ゴシック（サンセリフ）"),
+  SERIF("明朝（セリフ）"),
+  MONOSPACE("等幅（モノスペース）"),
+  BOLD("太字（ボールド）"),
+  LIGHT("細字（ライト）"),
+  CONDENSED("長体（コンデンス）");
+
+  fun resolveTypeface(): Typeface = when (this) {
+    DEFAULT -> Typeface.DEFAULT
+    SANS_SERIF -> Typeface.SANS_SERIF
+    SERIF -> Typeface.SERIF
+    MONOSPACE -> Typeface.MONOSPACE
+    BOLD -> Typeface.DEFAULT_BOLD
+    LIGHT -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+    CONDENSED -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+  }
+}
 
 enum class CandidatePosition(val label: String) {
   TOP("上部バーのみ"),
@@ -98,6 +119,10 @@ data class ArcConfig(
   val themePreset: KeyboardThemePreset = KeyboardThemePreset.SYSTEM,
   /** キーの背景不透明度（20〜100%）。全レイアウト（扇形・フラット・QWERTY）に適用される。 */
   val keyOpacityPercent: Int = 100,
+  /** キー・候補・プレビューの文字サイズ倍率（70〜140%）。 */
+  val fontScalePercent: Int = 100,
+  /** キー・候補・プレビューのフォント種類。 */
+  val fontFamily: KeyboardFontFamily = KeyboardFontFamily.DEFAULT,
   val enableAnimations: Boolean = true,
   val enableLearning: Boolean = true,
 ) {
@@ -132,6 +157,8 @@ data class ArcConfig(
     private const val KEY_PREVIEW_STYLE = "flick_preview_style"
     private const val KEY_THEME_PRESET = "theme_preset"
     private const val KEY_OPACITY_PERCENT = "key_opacity_percent"
+    private const val KEY_FONT_SCALE_PERCENT = "font_scale_percent"
+    private const val KEY_FONT_FAMILY = "font_family"
     private const val KEY_ANIMATIONS = "enable_animations"
     private const val KEY_LEARNING = "enable_learning"
 
@@ -150,6 +177,9 @@ data class ArcConfig(
       val themeName = p.getString(KEY_THEME_PRESET, d.themePreset.name)
       val themePreset = runCatching { KeyboardThemePreset.valueOf(themeName ?: d.themePreset.name) }
         .getOrDefault(d.themePreset)
+      val fontName = p.getString(KEY_FONT_FAMILY, d.fontFamily.name)
+      val fontFamily = runCatching { KeyboardFontFamily.valueOf(fontName ?: d.fontFamily.name) }
+        .getOrDefault(d.fontFamily)
       return ArcConfig(
         isRightHanded = p.getBoolean(KEY_RIGHT_HANDED, d.isRightHanded),
         columnTiltDeg = p.getFloat(KEY_COLUMN_TILT, d.columnTiltDeg),
@@ -169,6 +199,8 @@ data class ArcConfig(
         flickPreviewStyle = previewStyle,
         themePreset = themePreset,
         keyOpacityPercent = p.getInt(KEY_OPACITY_PERCENT, d.keyOpacityPercent).coerceIn(20, 100),
+        fontScalePercent = p.getInt(KEY_FONT_SCALE_PERCENT, d.fontScalePercent).coerceIn(70, 140),
+        fontFamily = fontFamily,
         enableAnimations = p.getBoolean(KEY_ANIMATIONS, d.enableAnimations),
         enableLearning = p.getBoolean(KEY_LEARNING, d.enableLearning),
       )
@@ -194,6 +226,8 @@ data class ArcConfig(
         .putString(KEY_PREVIEW_STYLE, config.flickPreviewStyle.name)
         .putString(KEY_THEME_PRESET, config.themePreset.name)
         .putInt(KEY_OPACITY_PERCENT, config.keyOpacityPercent.coerceIn(20, 100))
+        .putInt(KEY_FONT_SCALE_PERCENT, config.fontScalePercent.coerceIn(70, 140))
+        .putString(KEY_FONT_FAMILY, config.fontFamily.name)
         .putBoolean(KEY_ANIMATIONS, config.enableAnimations)
         .putBoolean(KEY_LEARNING, config.enableLearning)
         .apply()

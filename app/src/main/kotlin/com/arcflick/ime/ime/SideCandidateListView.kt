@@ -13,6 +13,7 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.arcflick.ime.engine.ConversionCandidate
+import com.arcflick.ime.model.KeyboardFontFamily
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
 
@@ -37,6 +38,8 @@ class SideCandidateListView @JvmOverloads constructor(
   private val listContainer: LinearLayout
 
   private var palette: KeyboardPalette = KeyboardThemes.DARK
+  private var fontFamily: KeyboardFontFamily = KeyboardFontFamily.DEFAULT
+  private var fontScalePercent: Int = 100
   private var lastCandidates: List<ConversionCandidate> = emptyList()
   private var lastSelectedIndex: Int = 0
   private var alignEnd: Boolean = false
@@ -98,6 +101,19 @@ class SideCandidateListView @JvmOverloads constructor(
     }
   }
 
+  fun applyTypography(newFontFamily: KeyboardFontFamily, newFontScalePercent: Int) {
+    val clamped = newFontScalePercent.coerceIn(70, 140)
+    if (fontFamily == newFontFamily && fontScalePercent == clamped) return
+    fontFamily = newFontFamily
+    fontScalePercent = clamped
+    val tf = fontFamily.resolveTypeface()
+    val scaledSize = 15.5f * (fontScalePercent / 100f)
+    itemViews.forEach { tv ->
+      tv.typeface = tf
+      tv.textSize = scaledSize
+    }
+  }
+
   fun setCandidates(candidates: List<ConversionCandidate>, selectedIndex: Int) {
     lastSelectedIndex = selectedIndex
     if (candidates.isEmpty()) {
@@ -113,10 +129,13 @@ class SideCandidateListView @JvmOverloads constructor(
       itemViews.clear()
       listContainer.removeAllViews()
       val itemGravity = Gravity.CENTER_VERTICAL or if (alignEnd) Gravity.END else Gravity.START
+      val tf = fontFamily.resolveTypeface()
+      val scaledSize = 15.5f * (fontScalePercent / 100f)
       candidates.forEachIndexed { index, candidate ->
         val tv = TextView(context).apply {
           text = candidate.text
-          textSize = 15.5f
+          textSize = scaledSize
+          typeface = tf
           maxLines = 1
           ellipsize = TextUtils.TruncateAt.END
           gravity = itemGravity

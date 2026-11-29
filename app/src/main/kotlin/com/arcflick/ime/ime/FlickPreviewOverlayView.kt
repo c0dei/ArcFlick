@@ -13,6 +13,7 @@ import android.widget.PopupWindow
 import com.arcflick.ime.model.FlickDirection
 import com.arcflick.ime.model.FlickKey
 import com.arcflick.ime.model.FlickPreviewStyle
+import com.arcflick.ime.model.KeyboardFontFamily
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
 import kotlin.math.cos
@@ -41,6 +42,10 @@ class FlickPreviewPopup(context: Context) {
 
   fun applyTheme(palette: KeyboardPalette) {
     contentView.applyTheme(palette)
+  }
+
+  fun applyTypography(fontFamily: KeyboardFontFamily, fontScalePercent: Int) {
+    contentView.applyTypography(fontFamily, fontScalePercent)
   }
 
   fun showFlick(
@@ -205,6 +210,18 @@ class FlickPreviewPopup(context: Context) {
       activeStrokePaint.color = newPalette.accentBorder
       mainTextPaint.color = newPalette.textOnAccent
       petalTextPaint.color = newPalette.textSecondary
+      invalidate()
+    }
+
+    fun applyTypography(fontFamily: KeyboardFontFamily, fontScalePercent: Int) {
+      val scale = fontScalePercent.coerceIn(70, 140) / 100f
+      val tf = fontFamily.resolveTypeface()
+      simpleTextPaint.textSize = dp(30f) * scale
+      simpleTextPaint.typeface = tf
+      mainTextPaint.textSize = dp(22f) * scale
+      mainTextPaint.typeface = tf
+      petalTextPaint.textSize = dp(15f) * scale
+      petalTextPaint.typeface = tf
       invalidate()
     }
 

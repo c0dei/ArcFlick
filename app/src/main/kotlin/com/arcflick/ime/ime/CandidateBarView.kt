@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.arcflick.ime.engine.ConversionCandidate
+import com.arcflick.ime.model.KeyboardFontFamily
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
 
@@ -49,6 +50,8 @@ class CandidateBarView @JvmOverloads constructor(
   private val settingsButton: TextView
 
   private var palette: KeyboardPalette = KeyboardThemes.DARK
+  private var fontFamily: KeyboardFontFamily = KeyboardFontFamily.DEFAULT
+  private var fontScalePercent: Int = 100
   private var rowCount: Int = 1
   private var toolbarOnlyMode: Boolean = false
   private var lastCandidates: List<ConversionCandidate> = emptyList()
@@ -172,6 +175,20 @@ class CandidateBarView @JvmOverloads constructor(
     setSymbolOpenState(isSymbolOpen)
     setClipboardOpenState(isClipboardOpen)
     updateChipStyles(lastSelectedIndex)
+  }
+
+  fun applyTypography(newFontFamily: KeyboardFontFamily, newFontScalePercent: Int) {
+    val clamped = newFontScalePercent.coerceIn(70, 140)
+    if (fontFamily == newFontFamily && fontScalePercent == clamped) return
+    fontFamily = newFontFamily
+    fontScalePercent = clamped
+    val tf = fontFamily.resolveTypeface()
+    val baseSize = if (rowCount == 2) 15f else 15.5f
+    val scaledSize = baseSize * (fontScalePercent / 100f)
+    chipViews.forEach { chip ->
+      chip.typeface = tf
+      chip.textSize = scaledSize
+    }
   }
 
   fun setCalendarOpenState(open: Boolean) {
@@ -298,12 +315,14 @@ class CandidateBarView @JvmOverloads constructor(
       flowContainer.removeAllViews()
 
       val vPad = if (rowCount == 2) dp(5f) else dp(6f)
-      val fontSize = if (rowCount == 2) 15f else 15.5f
+      val fontSize = (if (rowCount == 2) 15f else 15.5f) * (fontScalePercent / 100f)
+      val tf = fontFamily.resolveTypeface()
 
       candidates.forEachIndexed { index, candidate ->
         val chip = TextView(context).apply {
           text = candidate.text
           textSize = fontSize
+          typeface = tf
           gravity = Gravity.CENTER
           setPadding(dp(12f), vPad, dp(12f), vPad)
           layoutParams = ViewGroup.LayoutParams(

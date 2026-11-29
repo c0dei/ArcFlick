@@ -205,6 +205,12 @@ class QwertyKeyboardView @JvmOverloads constructor(
 
   fun updateConfig(newConfig: ArcConfig) {
     config = newConfig
+    val scale = config.fontScalePercent.coerceIn(70, 140) / 100f
+    val tf = config.fontFamily.resolveTypeface()
+    textPaint.textSize = dp(18.5f) * scale
+    textPaint.typeface = tf
+    fnTextPaint.textSize = dp(13.5f) * scale
+    fnTextPaint.typeface = tf
     requestLayout()
     layoutKeys()
     invalidate()
