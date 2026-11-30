@@ -1,71 +1,146 @@
-# ArcFlick（仮称）プロジェクト引き継ぎメモ
+# ArcFlick 開発・運用引き継ぎドキュメント（HANDOFF）
 
-## 1. プロジェクト概要
-- **仮アプリ名**: ArcFlick（アークフリック）
-- **対象OS**: Android（`minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`）
-- **パッケージ名**: `com.arcflick.ime`
-- **コンセプト**:
-  - 親指の可動域に合わせて、キー配列全体が**緩やかな扇形（カーブ状）**に表示される片手操作向け日本語フリックキーボードアプリ（IME）。
-  - iPhone / iPad 向けアプリ「FLKB」のように、**全段で均一な角丸ボタンサイズを保ちつつ、大半径の緩やかな弧を描く**レイアウトを目指す。
-  - **完全オフライン設計**: `INTERNET` 権限を使用しない。
+最終更新日: 2026-11-30  
+最新リリース: **v1.0.0**（https://github.com/c0dei/ArcFlick/releases/tag/v1.0.0）  
+GitHub リポジトリ: https://github.com/c0dei/ArcFlick
+
+このドキュメントは、チャットセッションをクリアした後でも次回すぐに開発・ビルド・リリース作業を再開できるよう、ArcFlick の全体像・環境・設計上の制約・ハマりどころをまとめたものです。
 
 ---
 
-## 2. 開発環境・検証端末（構築済み）
-- **JDK**: Eclipse Temurin JDK 17 (`C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot`)
-- **Android CLI**: `v1.1.16919734` (`C:\Users\kodai\AppData\AndroidCLI\android.exe`)
-- **Android SDK**: `C:\Users\kodai\AppData\Local\Android\Sdk`
-  - 導入済み: `platform-tools` (`adb v37.0.3`), `platforms/android-35`, `platforms/android-36`, `build-tools/35.0.0`, `build-tools/36.0.0`
-- **ビルドコマンド例（PowerShell）**:
-  ```powershell
-  $env:JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot"
-  .\gradlew.bat assembleDebug
+## 1. プロジェクト概要と絶対ルール
+
+- **アプリ名 / パッケージ名**: ArcFlick / `com.arcflick.ime`
+- **コンセプト**: iOS の **FLKB**（親指の可動域に沿う緩やかな扇形レイアウト・全段均一の角丸キー）と **Samsung Keyboard**（モード切替・QWERTY＋2ページ記号配列・各種補助パネル）の良いところを組み合わせた、Android 向け片手操作・完全オフライン日本語フリック IME。
+- **絶対ルール（プライバシー・権限）**:
+  - **完全オフライン設計**: `AndroidManifest.xml` に `INTERNET` 権限やネットワーク系権限を**絶対に追加しない**。
+  - **クラウド自動バックアップ無効**: `android:allowBackup="false"` を維持する（学習履歴・クリップボード履歴がクラウドへ送信されないようにするため）。
+  - **不要権限ゼロ**: カスタムフォント読み込みも Android 標準の `ACTION_OPEN_DOCUMENT`（SAF）を使用し、ストレージ権限は要求しない。
+
+---
+
+## 2. 開発・ビルド・実機テスト環境
+
+- **ワークスペース**: `e:\Antigravity\ArcFlick`（Windows / PowerShell 5.1）
+  - ※PowerShell 5.1 は `&&` が使えないため、コマンド連結は `; if ($LASTEXITCODE -eq 0) { ... }` を使用する。
+- **JDK 17**: `C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot`
+  - Gradle 実行前に `$env:JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot"` を設定する。
+- **Android SDK**: `C:\Users\kodai\AppData\Local\Android\Sdk`（`compileSdk = 36` / `targetSdk = 36` / `minSdk = 26`）
+- **実機テスト端末**: Samsung Galaxy `SM-S942C`（Android 17 / API 37, `1080x2340`, 420 dpi）
+  - Wi-Fi adb 接続先: `192.168.11.4:5555`
+  - **注意**: 現在スマホには **リリース署名版（`v1.0.0`）** がインストールされている。デバッグ署名版（`assembleDebug`）を上書きすると署名不一致エラーになるため、テスト時はリリースビルド（`assembleRelease`）で上書きするか、デバッグ版を入れる場合は一度 `adb uninstall com.arcflick.ime` が必要。
+- **GitHub 認証**:
+  - `gh` CLI が `c0dei` アカウントでログイン済み。
+  - Windows 環境で `git push` が Git Credential Manager の認証待ちで止まる場合は、以下で確実にプッシュできる：
+    ```powershell
+    git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin main
+    ```
+
+### 署名鍵（Git 管理外）
+- `arcflick-release.jks` / `keystore.properties` は `.gitignore` で除外済み（Google ドライブにもバックアップ済み）。
+- 証明書の識別名は `CN=ArcFlick, O=c0dei, C=JP`（本名・住所なし）。
+- `keystore.properties` が存在しない環境でも `./gradlew assembleRelease` は debug 署名へフォールバックしてビルド可能。
+
+---
+
+## 3. Mozc ネイティブ変換エンジン（Docker 再現ビルド）
+
+- **ローカル配置先（`.gitignore` 対象）**:
+  - `app/src/main/jniLibs/arm64-v8a/libmozc.so`（約 15 MB、16KB ページサイズ対応）
+  - `app/src/main/assets/mozc.data`（約 18 MB、約 143 万語辞書、`app/build.gradle.kts` で `noCompress += "data"` 指定済み）
+- **再ビルド方法**（Docker が必要）:
+  ```bash
+  docker build -t arcflick-mozc-builder ./mozc-builder
+  mkdir -p ./mozc-builder/out
+  docker run --rm -v "$(pwd)/mozc-builder/out:/out" arcflick-mozc-builder
   ```
-- **実機インストールコマンド例**:
-  ```powershell
-  C:\Users\kodai\AppData\Local\Android\Sdk\platform-tools\adb.exe install -r app\build\outputs\apk\debug\app-debug.apk
-  ```
-- **検証実機**:
-  - モデル: `SM-S942C`（シリアル: `RFGL21NVGNB`）
-  - OS: Android 17（API 37）
-  - 画面: `1080 × 2340`（密度 420 dpi / 約 `411 × 891 dp`）
-  - USB デバッグ承認済み（ワイヤレスデバッグも端末側 ON）
+  - 成果物 `mozc-builder/out/libmozc.so` と `mozc.data` を上記パスへコピーする。
+  - 内部的に `//android/jni:mozc.arm64 --config oss_android --config release_build` と `//data_manager/oss:mozc.data --config oss_linux --config release_build` の 2 段階ビルドになっている。
+- **JNI 重要ルール**:
+  - `app/src/main/kotlin/com/google/android/apps/inputmethod/libs/mozc/session/MozcJni.kt` のパッケージ名・クラス名・メソッド名は `libmozc.so` 側の `mozcjni.cc` と完全一致しているため変更禁止。
+  - `app/proguard-rules.pro` に `-keep class com.google.android.apps.inputmethod.libs.mozc.session.MozcJni { *; }` が必須（R8 有効時のクラッシュ防止）。
 
 ---
 
-## 3. 現在の進捗（フェーズ1：プロトタイプ）
-### 実装済みファイル
-- `app/src/main/kotlin/com/arcflick/ime/model/ArcConfig.kt` — レイアウト・フリック設定モデル（`SharedPreferences` 名: `arcflick_prefs_v2`）
-- `app/src/main/kotlin/com/arcflick/ime/model/FlickKey.kt` — 日本語 12 キー＋機能キー（`⌫`・`空白`・`改行`・`⇄`）および濁点・半濁点・小文字トグル定義
-- `app/src/main/kotlin/com/arcflick/ime/ime/ArcKeyboardView.kt` — 全段均一サイズの角丸キーによる緩やかな扇形 `Canvas` 描画、回転矩形ヒットテスト、扇軸/画面軸フリック判定、5方向フリックプレビュー、`navigationBars` インセット対応、`⌫` 長押し連続削除
-- `app/src/main/kotlin/com/arcflick/ime/ime/ArcFlickImeService.kt` — `InputMethodService` 本体（設定変更をリアルタイム反映）
-- `app/src/main/kotlin/com/arcflick/ime/MainActivity.kt` — IME 有効化・切替ボタン、試し打ちエリア、リアルタイム調整スライダー
+## 4. アーキテクチャ・主要ファイル一覧
 
-### 現在の実機チューニング値（2026-11-29 時点）
-実機で調整した現在の設定値（`arcflick_prefs_v2.xml` より取得）：
+### 設定画面（Jetpack Compose / Material You）
+- `app/src/main/kotlin/com/arcflick/ime/MainActivity.kt`
+  - Android OS 設定アプリ風の階層型 UI（`LargeTopAppBar` + 丸角グループ + 5 カテゴリ別サブページ + 各ページ上部のリアルタイム試し打ち欄）。
+  - カテゴリ: **テーマと外観** / **レイアウトとサイズ** / **変換候補と表示** / **フリックと入力操作** / **学習・プライバシー・情報**。
 
-| 項目 | 設定値 | 備考 |
-| --- | --- | --- |
-| モード (`is_right_handed`) | 右手モード (`true`) | |
-| 扇軸フリック判定 (`align_flick_to_arc`) | ON (`true`) | |
-| 扇形ガイド弧 (`show_thumb_guide`) | ON (`true`) | |
-| 扇形の傾き / 1列あたり (`column_tilt_deg`) | **3.0°**（全体 9°） | 初期値 4.5° から調整 |
-| キーの幅 (`key_width_dp`) | **66 dp** | |
-| キーの高さ (`key_height_dp`) | **55 dp** | 初期値 52 dp から調整 |
-| キー間隔 (`key_gap_dp`) | **8 dp** | 初期値 6 dp から調整 |
-| 端からの横余白 (`horizontal_margin_dp`) | **12 dp** | 初期値 10 dp から調整 |
-| 下端の余白 (`bottom_margin_dp`) | **16 dp** | 初期値 12 dp から調整 |
-| フリック判定距離 (`flick_threshold_dp`) | **18 dp** | **※感度はまだ未確認** |
+### 設定・モデル・テーマ・フォント
+- `app/src/main/kotlin/com/arcflick/ime/model/ArcConfig.kt`
+  - `SharedPreferences`（`arcflick_prefs_v3`）で永続化。IME 側は `OnSharedPreferenceChangeListener` でリアルタイム反映。
+  - `ArcPreset`（標準 / コンパクト / 大きめ / フラット片手 / フラット全幅）、`CandidatePosition`（TOP / SIDE / BOTH）、`FlickPreviewStyle`（SIMPLE / FIVE_WAY_ROUND / FIVE_WAY_SQUARE）。
+  - `KeyboardFontFamily` + `KeyboardFontResolver`：5 種の SIL OFL 日本語フォント同梱（`app/src/main/assets/fonts/`）＋カスタム `.ttf/.otf` インポート（`filesDir/custom_font.ttf`）。
+- `app/src/main/kotlin/com/arcflick/ime/model/KeyboardTheme.kt`
+  - 12 テーマ（SYSTEM / DARK / AMOLED / LIGHT / Catppuccin Mocha・Latte / Tokyo Night / GitHub Dark・Light / Nord / Dracula / Gruvbox Dark）。
+- `app/src/main/kotlin/com/arcflick/ime/model/JapaneseFlickLayout.kt`
+  - かな 12 キー / 英字 12 キー（小文字のみ、`a/A` で大文字小文字切替）/ 数字 12 キー（Samsung 準拠サブラベル）の定義。
+- `app/src/main/kotlin/com/arcflick/ime/model/ClipboardHistoryManager.kt`
+  - 最大 25 件のオフライン クリップボード履歴（ピン留め・個別削除・未ピン一括消去）。
+
+### IME サービス & ビュー（`app/src/main/kotlin/com/arcflick/ime/ime/`）
+- `ArcFlickImeService.kt` — IME 本体。部分変換（`←`/`→`）、カーソル位置同期、設定・テーマ・フォントの即時反映、各パネルの開閉制御。
+- `ArcKeyboardView.kt` — 扇形 4×5 フリックキーボード。フラット全幅対応、極座標フリック判定、白モノクローム地球アイコン、キー不透明度（20%〜100%、横候補表示中の自動半透明）。
+- `QwertyKeyboardView.kt` — Samsung 準拠 5 段 QWERTY ＋ `1/2`・`2/2` 記号ページ（最下段のウェイト固定で `改行` キー幅がズレない）、キー不透明度・フォント対応。
+- `FlickPreviewOverlayView.kt` — 非タッチ `PopupWindow` によるフリックプレビュー（全段でキー上端からの距離を完全統一）。シンプル・丸型（個別枠線なし）・四角型、キーボード傾き連動回転 ON/OFF 対応。
+- `CandidateBarView.kt` — 上部候補バー。画面幅折り返し＋縦スクロール（1段/2段）。横候補のみモード時はツールバー専用 1 段表示（`📅 / ☺ / !? / 📋 / ⇄ / ⚙` + `⌄`）。
+- `SideCandidateListView.kt` — `ArcKeyboardView` の**背面**に配置される縦並び候補リスト（画面幅約 62%）。候補表示中はキーが半透明になり全文が透けて見え、空きスペース側の露出部分をタップ・スクロール可能。
+- `CandidateGridOverlayView.kt` — `⌄` で展開する 3 列候補グリッド（フォント・文字サイズ・ナビゲーションバー余白対応）。
+- `CalendarPanelView.kt` — FLKB 風カレンダー日付入力（`<` / `>` / `⌫`、相対日数表示、`あいう` / `今日` / `明日` / `書式` で 5 書式切替）。
+- `SymbolPanelView.kt` / `EmojiPanelView.kt` / `ClipboardPanelView.kt` — カテゴリ別記号・絵文字・クリップボード履歴パネル（いずれもタップハイライト・ナビゲーションバー余白対応）。
+
+### 変換エンジン（`app/src/main/kotlin/com/arcflick/ime/engine/`）
+- `ConversionEngine.kt` — 共通インターフェース。
+- `MozcConversionEngine.kt` / `MozcWireCodec.kt` — 依存ゼロの Protobuf ワイヤコーデックによる Mozc セッション制御（変換・学習 ON/OFF・シークレットモード・履歴クリア）。
+- `UserLearningStore.kt` — オフライン変換頻度学習ストア（`clear()` でリセット可能）。
+
+### アイコン・リソース
+- `app/src/main/res/drawable/ic_launcher_background.xml` / `ic_launcher_foreground.xml`
+- `app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` / `ic_launcher_round.xml`（モノクロームテーマアイコン対応）
+- `app/src/main/assets/fonts/` — `MPLUSRounded1c-Regular.ttf`, `BIZUDPGothic-Regular.ttf`, `ZenKakuGothicNew-Regular.ttf`, `ShipporiMincho-Regular.ttf`, `DotGothic16-Regular.ttf`
 
 ---
 
-## 4. 次のアクション（次回再開時）
-1. **フリック感度の実機検証**:
-   - 現在の設定値（特に `flick_threshold_dp = 18 dp` と `align_flick_to_arc` の ON/OFF）で実際に文章を試し打ちし、誤爆・反応の遅さ・方向ズレなどを確認する。
-2. **好みの設定値をデフォルト値としてコードへ反映**:
-   - 感触が固まったら `ArcConfig.kt` の初期値を実機チューニング値に更新する。
-3. **フェーズ1の追加ブラッシュアップ（必要に応じて）**:
-   - 5列構成（FLKB のような左端ユーティリティ列：絵文字・英数切替・カーソル等）や、左空きスペースへのUI配置の検討。
-   - キー表示の視認性・タップ/フリックのアニメーションやプレビュー位置の微調整。
-4. **フェーズ2：日本語かな漢字変換の選定・組み込み**:
-   - 候補：Mozc / SKK 方式 / ローカル辞書ベース変換
+## 5. ユーザー要望・仕様上のこだわり＆過去のハマりどころ
+
+### 仕様上のこだわり（勝手に変えないこと）
+1. `ABC` / `あ` キーの長押しで QWERTY 切替は**行わない**（地球アイコン `🌐` のみで切替）。
+2. 地球アイコン `🌐` は絵文字ではなく **Canvas で描く白モノクローム**にする（他キー文字色と統一）。
+3. 12 キー英字フリックは**小文字のみ**（大文字は `a/A` キーで切替）。
+4. QWERTY の `1/2`・`2/2` 記号配列は Samsung Keyboard 準拠、`改行` キー幅をページ間で変化させない。
+5. 丸型フリックプレビューでは文字ごとの個別枠線は描かず、四角型と同じく外枠 1 枚＋選択中のみハイライトにする。
+
+### 技術的なハマりどころ（再発防止）
+1. **IME が画面上端に飛ぶ問題**: `InputMethodService` の `WRAP_CONTENT` な `FrameLayout` 内に `MATCH_PARENT` 高さのオーバーレイを入れない。`ArcFlickImeService.kt` の `syncKbOverlayHeight`（`post { ... }`）で実測高さへ同期する方式を維持する。
+2. **最上段のフリックプレビューが押し下げられる問題**: キーボード内 View ではなく非タッチ `PopupWindow`（`isClippingEnabled = false`）で描画する。
+3. **Compose `OutlinedTextField` での部分変換カーソルズレ**: `ic.beginBatchEdit()` 内だと `getExtractedText()` が反映前の古い位置を返すため、`setComposingText()` を先に行ってから `beginBatchEdit()` 外で `getExtractedText()` → `setSelection()` を呼ぶ。
+4. **下部ナビゲーションバー被り**: すべての下部パネル（`ArcKeyboardView`, `QwertyKeyboardView`, `SideCandidateListView`, `CandidateGridOverlayView`, `CalendarPanelView`, `SymbolPanelView`, `EmojiPanelView`, `ClipboardPanelView`）に `WindowInsetsCompat.Type.navigationBars()` の `bottom` 余白を適用すること。
+
+---
+
+## 6. 次回バージョン（例: `v1.0.1`）のリリース手順
+
+1. `app/build.gradle.kts` の `versionCode`（`1` → `2`）と `versionName`（`"1.0.0"` → `"1.0.1"`）を更新し、`MainActivity.kt` のバージョン表記も合わせる。
+2. リリースビルドを実行：
+   ```powershell
+   $env:JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot"
+   .\gradlew.bat assembleRelease bundleRelease
+   ```
+3. 実機テスト（Wi-Fi adb でそのまま上書き可能）：
+   ```powershell
+   & "C:\Users\kodai\AppData\Local\Android\Sdk\platform-tools\adb.exe" -s 192.168.11.4:5555 install -r "e:\Antigravity\ArcFlick\app\build\outputs\apk\release\app-release.apk"
+   ```
+4. コミット＆プッシュ：
+   ```powershell
+   git add -A; git commit -m "Release v1.0.1"
+   git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin main
+   ```
+5. GitHub Releases へ公開：
+   ```powershell
+   Copy-Item "e:\Antigravity\ArcFlick\app\build\outputs\apk\release\app-release.apk" "e:\Antigravity\ArcFlick\app\build\outputs\apk\release\ArcFlick-v1.0.1.apk" -Force
+   gh release create v1.0.1 "e:\Antigravity\ArcFlick\app\build\outputs\apk\release\ArcFlick-v1.0.1.apk" --title "ArcFlick v1.0.1" --generate-notes
+   ```
+6. Google Play ストアへ出す場合は `app/build/outputs/bundle/release/app-release.aab` とプライバシーポリシー URL（`https://github.com/c0dei/ArcFlick/blob/main/PRIVACY_POLICY.md`）を使用する。
