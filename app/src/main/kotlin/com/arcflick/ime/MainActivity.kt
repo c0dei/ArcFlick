@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -41,12 +42,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -86,10 +89,14 @@ import com.arcflick.ime.model.ArcConfig
 import com.arcflick.ime.model.ArcPreset
 import com.arcflick.ime.model.CandidatePosition
 import com.arcflick.ime.model.FlickPreviewStyle
+import com.arcflick.ime.model.HapticStrength
+import com.arcflick.ime.model.KeyboardBackgroundResolver
 import com.arcflick.ime.model.KeyboardFontFamily
 import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardThemePreset
 import com.arcflick.ime.model.KeyboardThemes
+import com.arcflick.ime.model.LandscapeLayoutMode
+import com.arcflick.ime.model.UserDictionaryStore
 import com.arcflick.ime.ui.theme.ArcFlickTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -408,6 +415,7 @@ private fun AppearanceSettingsPage(
 ) {
   val context = LocalContext.current
   var importMessage by remember { mutableStateOf<String?>(null) }
+  var bgMessage by remember { mutableStateOf<String?>(null) }
 
   val fontPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
@@ -425,6 +433,26 @@ private fun AppearanceSettingsPage(
         }
       } else {
         importMessage = "フォントファイルの読み込みに失敗しました（.ttf / .otf を選択してください）"
+      }
+    }
+  }
+
+  val bgPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia(),
+  ) { uri ->
+    if (uri != null) {
+      val ok = KeyboardBackgroundResolver.importBackgroundImage(context, uri)
+      if (ok) {
+        bgMessage = "背景画像を設定しました（キーの不透明度を下げるとより鮮明に見えます）"
+        onUpdate {
+          it.copy(
+            enableBackgroundImage = true,
+            keyOpacityPercent = if (it.keyOpacityPercent > 85) 75 else it.keyOpacityPercent,
+            customBgSeq = it.customBgSeq + 1L,
+          )
+        }
+      } else {
+        bgMessage = "画像の読み込みに失敗しました（別の画像でお試しください）"
       }
     }
   }
@@ -459,6 +487,77 @@ private fun AppearanceSettingsPage(
         checked = config.enableAnimations,
         onCheckedChange = { v -> onUpdate { it.copy(enableAnimations = v) } },
       )
+    }
+
+    val hasBg = remember(config.customBgSeq, config.enableBackgroundImage) {
+      KeyboardBackgroundResolver.hasBackgroundImage(context)
+    }
+    SettingsSectionHeader("背景画像（カスタム壁紙）")
+    SettingsGroup {
+      SettingsSwitchRow(
+        title = "キーボードに背景画像を表示",
+        subtitle = bgMessage ?: if (hasBg) "端末内の画像をオフライン表示中（権限不要）" else "ON にすると端末内の画像を選択できます",
+        checked = config.enableBackgroundImage && hasBg,
+        onCheckedChange = { v ->
+          if (v && !hasBg) {
+            bgPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+          } else {
+            onUpdate { it.copy(enableBackgroundImage = v) }
+          }
+        },
+      )
+      SettingsDivider()
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Button(
+          onClick = { bgPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+          modifier = Modifier.weight(1f),
+        ) {
+          Text(if (hasBg) "画像を変更" else "画像を選択")
+        }
+        if (hasBg) {
+          OutlinedButton(
+            onClick = {
+              KeyboardBackgroundResolver.clearBackgroundImage(context)
+              bgMessage = "背景画像を削除しました"
+              onUpdate { it.copy(enableBackgroundImage = false, customBgSeq = it.customBgSeq + 1L) }
+            },
+          ) {
+            Text("削除")
+          }
+        }
+      }
+      if (config.enableBackgroundImage && hasBg) {
+        SettingsDivider()
+        SettingsSliderRow(
+          title = "背景の暗さ",
+          subtitle = "数字が大きいほどキー文字が読みやすくなります",
+          value = config.backgroundDimPercent.toFloat(),
+          valueRange = 0f..85f,
+          valueText = "${config.backgroundDimPercent}%",
+          onValueChange = { v ->
+            val stepped = ((v / 5f).roundToInt() * 5).coerceIn(0, 85)
+            onUpdate { it.copy(backgroundDimPercent = stepped) }
+          },
+        )
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+          SettingsDivider()
+          SettingsSliderRow(
+            title = "背景のぼかし",
+            value = config.backgroundBlurRadius.toFloat(),
+            valueRange = 0f..24f,
+            valueText = if (config.backgroundBlurRadius == 0) "なし" else "${config.backgroundBlurRadius}",
+            onValueChange = { v ->
+              onUpdate { it.copy(backgroundBlurRadius = v.roundToInt().coerceIn(0, 24)) }
+            },
+          )
+        }
+      }
     }
 
     SettingsSectionHeader("文字サイズとフォント")
@@ -598,6 +697,16 @@ private fun LayoutSettingsPage(
   onTestTextChange: (String) -> Unit,
   onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
 ) {
+  var showCalibration by remember { mutableStateOf(false) }
+
+  if (showCalibration) {
+    ThumbCalibrationDialog(
+      currentConfig = config,
+      onApply = { calibrated -> onUpdate { calibrated } },
+      onDismiss = { showCalibration = false },
+    )
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -606,6 +715,27 @@ private fun LayoutSettingsPage(
   ) {
     SettingsGroup {
       TryOutFieldRow(testText = testText, onTestTextChange = onTestTextChange)
+    }
+
+    SettingsSectionHeader("親指キャリブレーション")
+    SettingsGroup {
+      SettingsActionRow(
+        title = "親指の軌道から自動調整",
+        subtitle = "画面を 3 回なぞるだけで手の大きさに合う扇形角度・サイズを自動算出",
+        onClick = { showCalibration = true },
+      )
+    }
+
+    SettingsSectionHeader("横画面（ランドスケープ）レイアウト")
+    SettingsGroup {
+      LandscapeLayoutMode.entries.forEachIndexed { idx, mode ->
+        if (idx > 0) SettingsDivider()
+        SettingsRadioRow(
+          title = mode.label,
+          selected = config.landscapeLayoutMode == mode,
+          onClick = { onUpdate { it.copy(landscapeLayoutMode = mode) } },
+        )
+      }
     }
 
     SettingsSectionHeader("プリセット")
@@ -782,6 +912,7 @@ private fun CandidatesSettingsPage(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlickSettingsPage(
   config: ArcConfig,
@@ -797,6 +928,88 @@ private fun FlickSettingsPage(
   ) {
     SettingsGroup {
       TryOutFieldRow(testText = testText, onTestTextChange = onTestTextChange)
+    }
+
+    SettingsSectionHeader("ジェスチャーと入力方式")
+    SettingsGroup {
+      SettingsSwitchRow(
+        title = "スペースキーなぞりカーソル移動",
+        subtitle = "スペースキーを左右になぞってカーソルや変換区切り位置を移動",
+        checked = config.enableSpaceCursorMove,
+        onCheckedChange = { v -> onUpdate { it.copy(enableSpaceCursorMove = v) } },
+      )
+      SettingsDivider()
+      SettingsSwitchRow(
+        title = "削除キー（⌫）左スワイプで一括削除",
+        subtitle = "⌫ を左にスワイプして単語・文節を選択削除（右へ戻すとキャンセル）",
+        checked = config.enableSwipeDelete,
+        onCheckedChange = { v -> onUpdate { it.copy(enableSwipeDelete = v) } },
+      )
+      SettingsDivider()
+      SettingsSwitchRow(
+        title = "トグル入力（連続タップ切替）",
+        subtitle = "OFF 時はフリック専用（同じキー連続タップで同文字を高速入力）",
+        checked = config.enableToggleInput,
+        onCheckedChange = { v -> onUpdate { it.copy(enableToggleInput = v) } },
+      )
+    }
+
+    SettingsSectionHeader("打鍵フィードバック（振動・音）")
+    SettingsGroup {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+      ) {
+        Text(
+          text = "キー押下の振動（バイブ強度）",
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          HapticStrength.entries.forEach { strength ->
+            FilterChip(
+              selected = config.hapticStrength == strength,
+              onClick = { onUpdate { it.copy(hapticStrength = strength) } },
+              label = { Text(strength.label) },
+            )
+          }
+        }
+      }
+      if (config.hapticStrength != HapticStrength.OFF) {
+        SettingsDivider()
+        SettingsSwitchRow(
+          title = "フリック方向切替時の振動",
+          subtitle = "指をスライドして入力文字が変わったときに軽く振動",
+          checked = config.enableFlickHaptic,
+          onCheckedChange = { v -> onUpdate { it.copy(enableFlickHaptic = v) } },
+        )
+      }
+      SettingsDivider()
+      SettingsSwitchRow(
+        title = "キー操作音",
+        subtitle = "システム音量に連動して打鍵音を再生",
+        checked = config.enableKeySound,
+        onCheckedChange = { v -> onUpdate { it.copy(enableKeySound = v) } },
+      )
+      if (config.enableKeySound) {
+        SettingsDivider()
+        SettingsSliderRow(
+          title = "キー操作音の大きさ",
+          subtitle = "システム音量に対する倍率を調整",
+          value = config.keySoundVolumePercent.toFloat(),
+          valueRange = 10f..100f,
+          valueText = "${config.keySoundVolumePercent}%",
+          onValueChange = { v ->
+            val stepped = ((v / 5f).roundToInt() * 5).coerceIn(10, 100)
+            onUpdate { it.copy(keySoundVolumePercent = stepped) }
+          },
+        )
+      }
     }
 
     SettingsSectionHeader("フリック感度とプレビュー位置")
@@ -865,12 +1078,161 @@ private fun PrivacySettingsPage(
   onUpdate: ((ArcConfig) -> ArcConfig) -> Unit,
   onClearLearning: () -> Unit,
 ) {
+  val context = LocalContext.current
+  var dictEntries by remember { mutableStateOf(UserDictionaryStore.getDictEntries(context)) }
+  var dictReading by remember { mutableStateOf("") }
+  var dictWord by remember { mutableStateOf("") }
+
+  var snippets by remember { mutableStateOf(UserDictionaryStore.getSnippets(context)) }
+  var snippetLabel by remember { mutableStateOf("") }
+  var snippetText by remember { mutableStateOf("") }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(rememberScrollState())
       .padding(horizontal = 16.dp, vertical = 4.dp),
   ) {
+    SettingsSectionHeader("ユーザー辞書（オフライン）")
+    SettingsGroup {
+      Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedTextField(
+            value = dictReading,
+            onValueChange = { dictReading = it },
+            label = { Text("よみ（ひらがな）") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+          OutlinedTextField(
+            value = dictWord,
+            onValueChange = { dictWord = it },
+            label = { Text("単語") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+          onClick = {
+            if (UserDictionaryStore.addDictEntry(context, dictReading, dictWord)) {
+              dictEntries = UserDictionaryStore.getDictEntries(context)
+              dictReading = ""
+              dictWord = ""
+            }
+          },
+          enabled = dictReading.isNotBlank() && dictWord.isNotBlank(),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text("ユーザー辞書に追加")
+        }
+      }
+      if (dictEntries.isNotEmpty()) {
+        dictEntries.forEach { entry ->
+          SettingsDivider()
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = entry.word,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = entry.reading,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            TextButton(
+              onClick = {
+                UserDictionaryStore.removeDictEntry(context, entry.reading, entry.word)
+                dictEntries = UserDictionaryStore.getDictEntries(context)
+              },
+            ) {
+              Text("削除")
+            }
+          }
+        }
+      }
+    }
+
+    SettingsSectionHeader("定型文（スニペット）")
+    SettingsGroup {
+      Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        OutlinedTextField(
+          value = snippetLabel,
+          onValueChange = { snippetLabel = it },
+          label = { Text("タイトル（任意）") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(
+          value = snippetText,
+          onValueChange = { snippetText = it },
+          label = { Text("定型文の本文") },
+          maxLines = 3,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+          onClick = {
+            if (UserDictionaryStore.addSnippet(context, snippetLabel, snippetText)) {
+              snippets = UserDictionaryStore.getSnippets(context)
+              snippetLabel = ""
+              snippetText = ""
+            }
+          },
+          enabled = snippetText.isNotBlank(),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text("定型文に追加")
+        }
+      }
+      if (snippets.isNotEmpty()) {
+        snippets.forEach { snippet ->
+          SettingsDivider()
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = snippet.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = snippet.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            TextButton(
+              onClick = {
+                UserDictionaryStore.removeSnippet(context, snippet.id)
+                snippets = UserDictionaryStore.getSnippets(context)
+              },
+            ) {
+              Text("削除")
+            }
+          }
+        }
+      }
+    }
+
     SettingsSectionHeader("入力学習")
     SettingsGroup {
       SettingsSwitchRow(
@@ -906,7 +1268,7 @@ private fun PrivacySettingsPage(
       SettingsDivider()
       SettingsInfoRow(
         title = "バージョン",
-        subtitle = "ArcFlick 1.0",
+        subtitle = "ArcFlick 1.1.0",
       )
     }
 

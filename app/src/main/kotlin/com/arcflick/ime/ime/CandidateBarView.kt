@@ -28,16 +28,24 @@ class CandidateBarView @JvmOverloads constructor(
 ) : LinearLayout(context, attrs) {
 
   var onCandidateSelected: ((Int, ConversionCandidate) -> Unit)? = null
+  var onCandidateLongPressed: ((ConversionCandidate) -> Unit)? = null
+  var onToggleSecretMode: (() -> Unit)? = null
   var onToggleExpand: (() -> Unit)? = null
   var onToggleCalendar: (() -> Unit)? = null
   var onToggleEmoji: (() -> Unit)? = null
   var onToggleSymbols: (() -> Unit)? = null
   var onToggleClipboard: (() -> Unit)? = null
+  var onToggleTextEdit: (() -> Unit)? = null
   var onToggleHand: (() -> Unit)? = null
   var onOpenSettings: (() -> Unit)? = null
+  var onCollapsedHeightChanged: ((Int) -> Unit)? = null
 
   private val density = resources.displayMetrics.density
   private fun dp(v: Float): Int = (v * density).toInt()
+  private var expandedTargetHeightPx: Int = 0
+  private var navBarBottomInsetPx: Int = 0
+  private var lastCollapsedHeightPx: Int = -1
+  private var measuredChipRowHeightPx: Int = 0
 
   private val scrollView: ScrollView
   private val flowContainer: FlowWrapLayout
@@ -47,6 +55,7 @@ class CandidateBarView @JvmOverloads constructor(
   private val emojiButton: TextView
   private val symbolButton: TextView
   private val clipboardButton: TextView
+  private val textEditButton: TextView
   private val handButton: TextView
   private val settingsButton: TextView
 
@@ -64,6 +73,8 @@ class CandidateBarView @JvmOverloads constructor(
   private var isEmojiOpen = false
   private var isSymbolOpen = false
   private var isClipboardOpen = false
+  private var isTextEditOpen = false
+  private var isSecretMode = false
 
   init {
     orientation = HORIZONTAL
@@ -86,8 +97,14 @@ class CandidateBarView @JvmOverloads constructor(
       )
     }
 
-    flowContainer = FlowWrapLayout(context, hGapPx = dp(6f), vGapPx = dp(5f)).apply {
+    flowContainer = FlowWrapLayout(context, hGapPx = dp(6f), vGapPx = dp(7f)).apply {
       setPadding(dp(8f), dp(5f), dp(6f), dp(5f))
+      onFirstRowHeightMeasured = { rowH ->
+        if (rowH > 0 && rowH != measuredChipRowHeightPx) {
+          measuredChipRowHeightPx = rowH
+          post { updateBarHeight(lastCandidates.isNotEmpty()) }
+        }
+      }
       layoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -98,9 +115,12 @@ class CandidateBarView @JvmOverloads constructor(
 
     statusText = TextView(context).apply {
       setTextColor(Color.parseColor("#6B7280"))
-      textSize = 12f
+      textSize = 11.5f
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(dp(12f), 0, dp(8f), 0)
+      setPadding(dp(10f), 0, dp(4f), 0)
+      setOnClickListener { onToggleSecretMode?.invoke() }
       layoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -136,6 +156,11 @@ class CandidateBarView @JvmOverloads constructor(
     }
     addView(clipboardButton)
 
+    textEditButton = createToolbarButton("↔").apply {
+      setOnClickListener { onToggleTextEdit?.invoke() }
+    }
+    addView(textEditButton)
+
     handButton = createToolbarButton("⇄").apply {
       setOnClickListener { onToggleHand?.invoke() }
     }
@@ -145,15 +170,37 @@ class CandidateBarView @JvmOverloads constructor(
       setOnClickListener { onOpenSettings?.invoke() }
     }
     addView(settingsButton)
+
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+      val bottom = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom
+      if (bottom != navBarBottomInsetPx) {
+        navBarBottomInsetPx = bottom
+        updateFlowBottomPadding()
+      }
+      insets
+    }
+  }
+
+  private fun updateFlowBottomPadding() {
+    val bottomPad = if (isExpanded) dp(12f) + navBarBottomInsetPx else dp(5f)
+    flowContainer.setPadding(dp(8f), dp(5f), dp(6f), bottomPad)
+  }
+
+  fun setExpandedTargetHeight(heightPx: Int) {
+    if (expandedTargetHeightPx == heightPx) return
+    expandedTargetHeightPx = heightPx
+    if (isExpanded) {
+      updateBarHeight(lastCandidates.isNotEmpty())
+    }
   }
 
   private fun createToolbarButton(symbol: String): TextView {
     return TextView(context).apply {
       text = symbol
-      textSize = 15f
+      textSize = 14.5f
       setTextColor(Color.parseColor("#D1D5DB"))
       gravity = Gravity.CENTER
-      layoutParams = LayoutParams(dp(34f), dp(36f)).apply {
+      layoutParams = LayoutParams(dp(32f), dp(36f)).apply {
         marginEnd = dp(3f)
       }
       background = GradientDrawable().apply {
@@ -166,8 +213,8 @@ class CandidateBarView @JvmOverloads constructor(
   fun applyTheme(newPalette: KeyboardPalette) {
     palette = newPalette
     setBackgroundColor(newPalette.barBackground)
-    statusText.setTextColor(newPalette.textMuted)
-    for (btn in listOf(expandButton, calendarButton, emojiButton, symbolButton, clipboardButton, handButton, settingsButton)) {
+    statusText.setTextColor(if (isSecretMode) newPalette.accent else newPalette.textMuted)
+    for (btn in listOf(expandButton, calendarButton, emojiButton, symbolButton, clipboardButton, textEditButton, handButton, settingsButton)) {
       btn.setTextColor(newPalette.textSecondary)
       (btn.background as? GradientDrawable)?.setColor(newPalette.surfaceElevated)
     }
@@ -176,6 +223,7 @@ class CandidateBarView @JvmOverloads constructor(
     setEmojiOpenState(isEmojiOpen)
     setSymbolOpenState(isSymbolOpen)
     setClipboardOpenState(isClipboardOpen)
+    setTextEditOpenState(isTextEditOpen)
     updateChipStyles(lastSelectedIndex)
   }
 
@@ -188,10 +236,17 @@ class CandidateBarView @JvmOverloads constructor(
     val tf = KeyboardFontResolver.resolve(context, fontFamily)
     val baseSize = if (rowCount == 2) 15f else 15.5f
     val scaledSize = baseSize * (fontScalePercent / 100f)
+    val chipH = chipHeightPx()
     chipViews.forEach { chip ->
       chip.typeface = tf
       chip.textSize = scaledSize
+      val lp = chip.layoutParams
+      if (lp != null && lp.height != chipH) {
+        lp.height = chipH
+        chip.layoutParams = lp
+      }
     }
+    updateBarHeight(lastCandidates.isNotEmpty())
   }
 
   fun setCalendarOpenState(open: Boolean) {
@@ -206,13 +261,36 @@ class CandidateBarView @JvmOverloads constructor(
     statusText.text = text
   }
 
+  fun setSecretModeState(secret: Boolean) {
+    isSecretMode = secret
+    statusText.setTextColor(if (secret) palette.accent else palette.textMuted)
+    statusText.paint.isFakeBoldText = secret
+    statusText.invalidate()
+  }
+
   fun setExpandedState(expanded: Boolean) {
+    val changed = isExpanded != expanded
     isExpanded = expanded
+    isClickable = expanded
+    isFocusable = expanded
     expandButton.text = if (expanded) "⌃" else "⌄"
     expandButton.setTextColor(if (expanded) palette.textOnAccent else palette.textSecondary)
     (expandButton.background as? GradientDrawable)?.setColor(
       if (expanded) palette.accent else palette.surfaceElevated,
     )
+    (expandButton.layoutParams as? LayoutParams)?.let { lp ->
+      lp.gravity = if (expanded) Gravity.TOP else Gravity.CENTER_VERTICAL
+      lp.topMargin = if (expanded) dp(5f) else 0
+      expandButton.layoutParams = lp
+    }
+    updateFlowBottomPadding()
+    if (changed) {
+      val existing = lastCandidates
+      lastCandidates = emptyList()
+      setCandidates(existing, lastSelectedIndex)
+    } else {
+      updateBarHeight(lastCandidates.isNotEmpty())
+    }
   }
 
   fun setEmojiOpenState(open: Boolean) {
@@ -239,6 +317,14 @@ class CandidateBarView @JvmOverloads constructor(
     )
   }
 
+  fun setTextEditOpenState(open: Boolean) {
+    isTextEditOpen = open
+    textEditButton.setTextColor(if (open) palette.textOnAccent else palette.textSecondary)
+    (textEditButton.background as? GradientDrawable)?.setColor(
+      if (open) palette.accent else palette.surfaceElevated,
+    )
+  }
+
   fun setRowCount(rows: Int) {
     val clamped = rows.coerceIn(1, 2)
     if (rowCount == clamped) return
@@ -256,8 +342,35 @@ class CandidateBarView @JvmOverloads constructor(
     setCandidates(existing, lastSelectedIndex)
   }
 
+  private fun chipHeightPx(): Int {
+    val baseDp = if (rowCount == 2) 33f else 35f
+    return dp(baseDp * (fontScalePercent.coerceIn(70, 140) / 100f)).coerceAtLeast(dp(28f))
+  }
+
+  private fun collapsedHeightPx(hasCandidates: Boolean): Int {
+    if (toolbarOnlyMode || !hasCandidates) return dp(46f)
+    val rowH = chipHeightPx()
+    val vGap = dp(7f)
+    val topBottomPad = dp(5f) + dp(5f)
+    // 顔文字等のフォント高さ差でブレない固定チップ高 × 行数（次行は vGap 7dp 先なので見切れゼロ）
+    return if (rowCount == 2) {
+      topBottomPad + rowH * 2 + vGap
+    } else {
+      (topBottomPad + rowH).coerceAtLeast(dp(44f))
+    }
+  }
+
   private fun updateBarHeight(hasCandidates: Boolean) {
-    val desiredH = if (!toolbarOnlyMode && hasCandidates && rowCount == 2) dp(84f) else dp(46f)
+    val collapsedH = collapsedHeightPx(hasCandidates)
+    if (collapsedH != lastCollapsedHeightPx) {
+      lastCollapsedHeightPx = collapsedH
+      onCollapsedHeightChanged?.invoke(collapsedH)
+    }
+    val desiredH = if (hasCandidates && isExpanded) {
+      expandedTargetHeightPx.coerceAtLeast(collapsedH + dp(180f))
+    } else {
+      collapsedH
+    }
     val lp = layoutParams
     if (lp != null && lp.height != desiredH) {
       lp.height = desiredH
@@ -267,9 +380,13 @@ class CandidateBarView @JvmOverloads constructor(
 
   fun setCandidates(candidates: List<ConversionCandidate>, selectedIndex: Int) {
     lastSelectedIndex = selectedIndex
+    if (candidates.isEmpty() && isExpanded) {
+      isExpanded = false
+      expandButton.text = "⌄"
+    }
     updateBarHeight(candidates.isNotEmpty())
 
-    if (toolbarOnlyMode) {
+    if (toolbarOnlyMode && !isExpanded) {
       lastCandidates = candidates
       chipViews.clear()
       flowContainer.removeAllViews()
@@ -280,6 +397,7 @@ class CandidateBarView @JvmOverloads constructor(
       emojiButton.visibility = VISIBLE
       symbolButton.visibility = VISIBLE
       clipboardButton.visibility = VISIBLE
+      textEditButton.visibility = VISIBLE
       handButton.visibility = VISIBLE
       settingsButton.visibility = VISIBLE
       return
@@ -296,6 +414,7 @@ class CandidateBarView @JvmOverloads constructor(
       emojiButton.visibility = VISIBLE
       symbolButton.visibility = VISIBLE
       clipboardButton.visibility = VISIBLE
+      textEditButton.visibility = VISIBLE
       handButton.visibility = VISIBLE
       settingsButton.visibility = VISIBLE
       return
@@ -308,6 +427,7 @@ class CandidateBarView @JvmOverloads constructor(
     emojiButton.visibility = GONE
     symbolButton.visibility = GONE
     clipboardButton.visibility = GONE
+    textEditButton.visibility = GONE
     handButton.visibility = GONE
     settingsButton.visibility = GONE
 
@@ -317,7 +437,7 @@ class CandidateBarView @JvmOverloads constructor(
       chipViews.clear()
       flowContainer.removeAllViews()
 
-      val vPad = if (rowCount == 2) dp(5f) else dp(6f)
+      val chipH = chipHeightPx()
       val fontSize = (if (rowCount == 2) 15f else 15.5f) * (fontScalePercent / 100f)
       val tf = KeyboardFontResolver.resolve(context, fontFamily)
 
@@ -326,14 +446,20 @@ class CandidateBarView @JvmOverloads constructor(
           text = candidate.text
           textSize = fontSize
           typeface = tf
+          includeFontPadding = false
+          maxLines = 1
           gravity = Gravity.CENTER
-          setPadding(dp(12f), vPad, dp(12f), vPad)
+          setPadding(dp(12f), 0, dp(12f), 0)
           layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            chipH,
           )
           setOnClickListener {
             onCandidateSelected?.invoke(index, candidate)
+          }
+          setOnLongClickListener {
+            onCandidateLongPressed?.invoke(candidate)
+            true
           }
         }
         chipViews.add(chip)
@@ -383,24 +509,33 @@ class CandidateBarView @JvmOverloads constructor(
     private val vGapPx: Int,
   ) : ViewGroup(context) {
 
+    var onFirstRowHeightMeasured: ((Int) -> Unit)? = null
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
       val maxWidth = MeasureSpec.getSize(widthMeasureSpec)
       val availWidth = (maxWidth - paddingLeft - paddingRight).coerceAtLeast(0)
       val childWidthSpec = MeasureSpec.makeMeasureSpec(availWidth, MeasureSpec.AT_MOST)
-      val childHeightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
 
       var lineW = 0
       var lineH = 0
+      var firstRowH = 0
       var totalH = paddingTop + paddingBottom
 
       for (i in 0 until childCount) {
         val child = getChildAt(i)
         if (child.visibility == GONE) continue
+        val lpH = child.layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
+        val childHeightSpec = if (lpH > 0) {
+          MeasureSpec.makeMeasureSpec(lpH, MeasureSpec.EXACTLY)
+        } else {
+          MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        }
         child.measure(childWidthSpec, childHeightSpec)
         val cw = child.measuredWidth
         val ch = child.measuredHeight
 
         if (lineW > 0 && lineW + hGapPx + cw > availWidth) {
+          if (firstRowH == 0) firstRowH = lineH
           totalH += lineH + vGapPx
           lineW = cw
           lineH = ch
@@ -410,7 +545,11 @@ class CandidateBarView @JvmOverloads constructor(
           if (ch > lineH) lineH = ch
         }
       }
+      if (firstRowH == 0) firstRowH = lineH
       totalH += lineH
+      if (firstRowH > 0) {
+        onFirstRowHeightMeasured?.invoke(firstRowH)
+      }
       setMeasuredDimension(maxWidth, resolveSize(totalH, heightMeasureSpec))
     }
 

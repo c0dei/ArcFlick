@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- 完全オフライン設計: INTERNET 権限は使用せず、クラウド自動バックアップも無効化 -->
+    <!-- VIBRATE は打鍵バイブレーション強度調整用の通常権限（ネットワーク・個人情報には一切アクセスしない） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

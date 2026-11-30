@@ -37,9 +37,14 @@ class ArcKeyboardView @JvmOverloads constructor(
 
   interface Listener {
     fun onFlickChar(text: String)
+    fun onToggleReplaceLastChar(text: String)
     fun onDakutenSmall()
     fun onToggleCase()
     fun onBackspace()
+    fun onSwipeDeleteStart()
+    fun onSwipeDeleteUpdate(stepsLeft: Int)
+    fun onSwipeDeleteCommit()
+    fun onSwipeDeleteCancel()
     fun onSpace()
     fun onEnter()
     fun onToggleHand()
@@ -92,6 +97,7 @@ class ArcKeyboardView @JvmOverloads constructor(
   private var navBarBottomInsetPx = 0
   private var sideCandidatesBehind = false
   private var sideCandidatesActive = false
+  private var hasBackgroundImage = false
   private var guidePivotX = 0f
   private var guidePivotY = 0f
   private var guideRadii: List<Float> = emptyList()
@@ -108,18 +114,37 @@ class ArcKeyboardView @JvmOverloads constructor(
   private var touchDownY = 0f
   private var currentDirection = FlickDirection.CENTER
 
+  // スペースキーなぞりカーソル移動
+  private var isSpaceCursorDragging = false
+  private var spaceLastStepX = 0f
+
+  // ⌫ 左スワイプ一括削除
+  private var isBackspaceSwiping = false
+  private var backspaceSwipeSteps = 0
+  private var backspaceDidRepeat = false
+
+  // トグル入力（連続タップ切替）状態
+  private var lastToggleKeyLabel: String? = null
+  private var lastToggleChars: List<String> = emptyList()
+  private var lastToggleIndex = 0
+  private var lastToggleTimeMs = 0L
+
   // Auto-repeat for Backspace / Cursor keys
   private val repeatHandler = Handler(Looper.getMainLooper())
   private val repeatRunnable = object : Runnable {
     override fun run() {
       val action = activeGeom?.key?.action ?: return
       when (action) {
-        KeyAction.BACKSPACE -> listener?.onBackspace()
+        KeyAction.BACKSPACE -> {
+          if (isBackspaceSwiping) return
+          backspaceDidRepeat = true
+          listener?.onBackspace()
+        }
         KeyAction.CURSOR_LEFT -> listener?.onCursorLeft()
         KeyAction.CURSOR_RIGHT -> listener?.onCursorRight()
         else -> return
       }
-      performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+      KeyboardFeedbackHelper.playStepTick(this@ArcKeyboardView, config)
       repeatHandler.postDelayed(this, 65L)
     }
   }
@@ -250,11 +275,19 @@ class ArcKeyboardView @JvmOverloads constructor(
 
   fun updateInputState(mode: InputMode, composing: Boolean) {
     if (inputMode == mode && hasComposing == composing) return
+    if (inputMode != mode) resetToggleState()
     inputMode = mode
     hasComposing = composing
     rebuildKeys()
     recomputeGeometry()
     invalidate()
+  }
+
+  fun resetToggleState() {
+    lastToggleKeyLabel = null
+    lastToggleChars = emptyList()
+    lastToggleIndex = 0
+    lastToggleTimeMs = 0L
   }
 
   private fun rebuildKeys() {
@@ -416,9 +449,15 @@ class ArcKeyboardView @JvmOverloads constructor(
     invalidate()
   }
 
+  fun setHasBackgroundImage(enabled: Boolean) {
+    if (hasBackgroundImage == enabled) return
+    hasBackgroundImage = enabled
+    invalidate()
+  }
+
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    if (!sideCandidatesBehind) {
+    if (!sideCandidatesBehind && !hasBackgroundImage) {
       canvas.drawColor(bgColor)
     }
 
@@ -589,6 +628,24 @@ class ArcKeyboardView @JvmOverloads constructor(
     }
   }
 
+  private fun soundTypeFor(action: KeyAction): KeyboardFeedbackHelper.KeySoundType = when (action) {
+    KeyAction.SPACE -> KeyboardFeedbackHelper.KeySoundType.SPACE
+    KeyAction.BACKSPACE -> KeyboardFeedbackHelper.KeySoundType.DELETE
+    KeyAction.ENTER -> KeyboardFeedbackHelper.KeySoundType.RETURN
+    else -> KeyboardFeedbackHelper.KeySoundType.STANDARD
+  }
+
+  private fun toggleCandidatesFor(key: FlickKey): List<String> {
+    if (key.action != KeyAction.FLICK_CHAR) return emptyList()
+    return listOf(
+      FlickDirection.CENTER,
+      FlickDirection.LEFT,
+      FlickDirection.UP,
+      FlickDirection.RIGHT,
+      FlickDirection.DOWN,
+    ).map { key.rawCharFor(it) }.filter { it.isNotEmpty() }.distinct()
+  }
+
   override fun onTouchEvent(event: MotionEvent): Boolean {
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
@@ -603,12 +660,17 @@ class ArcKeyboardView @JvmOverloads constructor(
         touchDownX = x
         touchDownY = y
         currentDirection = FlickDirection.CENTER
+        isSpaceCursorDragging = false
+        spaceLastStepX = x
+        isBackspaceSwiping = false
+        backspaceSwipeSteps = 0
+        backspaceDidRepeat = false
 
         if (config.enableAnimations) {
           ripples.add(RippleEffect(hit.cx, hit.cy, now))
         }
 
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        KeyboardFeedbackHelper.playKeyPress(this, config, soundTypeFor(hit.key.action))
 
         if (hit.key.action == KeyAction.FLICK_CHAR) {
           previewListener?.onShowFlickPreview(
@@ -622,16 +684,25 @@ class ArcKeyboardView @JvmOverloads constructor(
 
         when (hit.key.action) {
           KeyAction.BACKSPACE -> {
-            listener?.onBackspace()
-            repeatHandler.removeCallbacks(repeatRunnable)
-            repeatHandler.postDelayed(repeatRunnable, 350L)
+            resetToggleState()
+            if (config.enableSwipeDelete) {
+              // 左スワイプ一括削除と両立するため、タップ時は ACTION_UP、長押し時は 320ms 後に削除開始
+              repeatHandler.removeCallbacks(repeatRunnable)
+              repeatHandler.postDelayed(repeatRunnable, 320L)
+            } else {
+              listener?.onBackspace()
+              repeatHandler.removeCallbacks(repeatRunnable)
+              repeatHandler.postDelayed(repeatRunnable, 350L)
+            }
           }
           KeyAction.CURSOR_LEFT -> {
+            resetToggleState()
             listener?.onCursorLeft()
             repeatHandler.removeCallbacks(repeatRunnable)
             repeatHandler.postDelayed(repeatRunnable, 350L)
           }
           KeyAction.CURSOR_RIGHT -> {
+            resetToggleState()
             listener?.onCursorRight()
             repeatHandler.removeCallbacks(repeatRunnable)
             repeatHandler.postDelayed(repeatRunnable, 350L)
@@ -647,24 +718,80 @@ class ArcKeyboardView @JvmOverloads constructor(
         val idx = event.findPointerIndex(activePointerId)
         val geom = activeGeom
         if (idx < 0 || geom == null) return false
-        if (geom.key.action == KeyAction.FLICK_CHAR) {
-          val newDir = computeFlickDirection(
-            dx = event.getX(idx) - touchDownX,
-            dy = event.getY(idx) - touchDownY,
-            rotationDeg = geom.rotationDeg,
-          )
-          if (newDir != currentDirection) {
-            currentDirection = newDir
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            previewListener?.onShowFlickPreview(
-              key = geom.key,
-              keyCenterXInKeyboard = geom.cx,
-              keyTopYInKeyboard = geom.cy - geom.height * 0.5f,
+        val mx = event.getX(idx)
+        val my = event.getY(idx)
+
+        when (geom.key.action) {
+          KeyAction.FLICK_CHAR -> {
+            val newDir = computeFlickDirection(
+              dx = mx - touchDownX,
+              dy = my - touchDownY,
               rotationDeg = geom.rotationDeg,
-              direction = currentDirection,
             )
-            invalidate()
+            if (newDir != currentDirection) {
+              currentDirection = newDir
+              KeyboardFeedbackHelper.playFlickChange(this, config)
+              previewListener?.onShowFlickPreview(
+                key = geom.key,
+                keyCenterXInKeyboard = geom.cx,
+                keyTopYInKeyboard = geom.cy - geom.height * 0.5f,
+                rotationDeg = geom.rotationDeg,
+                direction = currentDirection,
+              )
+              invalidate()
+            }
           }
+
+          KeyAction.SPACE -> {
+            if (config.enableSpaceCursorMove) {
+              val dx = mx - touchDownX
+              val dy = my - touchDownY
+              if (!isSpaceCursorDragging && abs(dx) >= dp(14f) && abs(dx) >= abs(dy) * 0.8f) {
+                isSpaceCursorDragging = true
+                spaceLastStepX = mx
+                resetToggleState()
+              }
+              if (isSpaceCursorDragging) {
+                val stepPx = dp(12f)
+                while (mx - spaceLastStepX >= stepPx) {
+                  spaceLastStepX += stepPx
+                  listener?.onCursorRight()
+                  KeyboardFeedbackHelper.playStepTick(this, config)
+                }
+                while (spaceLastStepX - mx >= stepPx) {
+                  spaceLastStepX -= stepPx
+                  listener?.onCursorLeft()
+                  KeyboardFeedbackHelper.playStepTick(this, config)
+                }
+              }
+            }
+          }
+
+          KeyAction.BACKSPACE -> {
+            if (config.enableSwipeDelete && !backspaceDidRepeat) {
+              val leftPull = touchDownX - mx
+              if (!isBackspaceSwiping && leftPull >= dp(20f)) {
+                repeatHandler.removeCallbacks(repeatRunnable)
+                isBackspaceSwiping = true
+                backspaceSwipeSteps = 0
+                listener?.onSwipeDeleteStart()
+              }
+              if (isBackspaceSwiping) {
+                val newSteps = if (leftPull <= dp(12f)) {
+                  0
+                } else {
+                  ((leftPull - dp(12f)) / dp(22f)).toInt() + 1
+                }
+                if (newSteps != backspaceSwipeSteps) {
+                  backspaceSwipeSteps = newSteps
+                  listener?.onSwipeDeleteUpdate(newSteps)
+                  KeyboardFeedbackHelper.playStepTick(this, config)
+                }
+              }
+            }
+          }
+
+          else -> Unit
         }
         return true
       }
@@ -672,30 +799,104 @@ class ArcKeyboardView @JvmOverloads constructor(
       MotionEvent.ACTION_UP -> {
         val geom = activeGeom
         val dir = currentDirection
+        val wasSpaceDragging = isSpaceCursorDragging
+        val wasBsSwiping = isBackspaceSwiping
+        val bsSteps = backspaceSwipeSteps
+        val bsRepeated = backspaceDidRepeat
         clearActiveState(animateRelease = true)
 
         if (geom != null) {
           when (geom.key.action) {
             KeyAction.FLICK_CHAR -> {
               val text = geom.key.charFor(dir)
-              if (text.isNotEmpty()) listener?.onFlickChar(text)
+              if (text.isNotEmpty()) {
+                val now = SystemClock.uptimeMillis()
+                val canToggle = config.enableToggleInput &&
+                  inputMode != InputMode.NUM &&
+                  dir == FlickDirection.CENTER
+                if (canToggle &&
+                  lastToggleKeyLabel == geom.key.label &&
+                  lastToggleChars.size > 1 &&
+                  now - lastToggleTimeMs <= 850L
+                ) {
+                  lastToggleIndex = (lastToggleIndex + 1) % lastToggleChars.size
+                  lastToggleTimeMs = now
+                  listener?.onToggleReplaceLastChar(lastToggleChars[lastToggleIndex])
+                } else {
+                  listener?.onFlickChar(text)
+                  if (canToggle) {
+                    val candidates = toggleCandidatesFor(geom.key)
+                    if (candidates.size > 1) {
+                      lastToggleKeyLabel = geom.key.label
+                      lastToggleChars = candidates
+                      lastToggleIndex = candidates.indexOf(text).coerceAtLeast(0)
+                      lastToggleTimeMs = now
+                    } else {
+                      resetToggleState()
+                    }
+                  } else {
+                    resetToggleState()
+                  }
+                }
+              }
             }
-            KeyAction.DAKUTEN_SMALL -> listener?.onDakutenSmall()
-            KeyAction.TOGGLE_CASE -> listener?.onToggleCase()
-            KeyAction.BACKSPACE, KeyAction.CURSOR_LEFT, KeyAction.CURSOR_RIGHT -> Unit
-            KeyAction.SPACE -> listener?.onSpace()
-            KeyAction.ENTER -> listener?.onEnter()
-            KeyAction.SWITCH_HAND -> listener?.onToggleHand()
-            KeyAction.SWITCH_MODE -> listener?.onSwitchMode()
-            KeyAction.SWITCH_QWERTY -> listener?.onSwitchToQwerty()
-            KeyAction.OPEN_SYMBOLS -> listener?.onOpenSymbols()
+            KeyAction.DAKUTEN_SMALL -> {
+              resetToggleState()
+              listener?.onDakutenSmall()
+            }
+            KeyAction.TOGGLE_CASE -> {
+              resetToggleState()
+              listener?.onToggleCase()
+            }
+            KeyAction.BACKSPACE -> {
+              if (wasBsSwiping) {
+                if (bsSteps > 0) {
+                  listener?.onSwipeDeleteCommit()
+                } else {
+                  listener?.onSwipeDeleteCancel()
+                }
+              } else if (config.enableSwipeDelete && !bsRepeated) {
+                listener?.onBackspace()
+              }
+            }
+            KeyAction.CURSOR_LEFT, KeyAction.CURSOR_RIGHT -> Unit
+            KeyAction.SPACE -> {
+              resetToggleState()
+              if (!wasSpaceDragging) {
+                listener?.onSpace()
+              }
+            }
+            KeyAction.ENTER -> {
+              resetToggleState()
+              listener?.onEnter()
+            }
+            KeyAction.SWITCH_HAND -> {
+              resetToggleState()
+              listener?.onToggleHand()
+            }
+            KeyAction.SWITCH_MODE -> {
+              resetToggleState()
+              listener?.onSwitchMode()
+            }
+            KeyAction.SWITCH_QWERTY -> {
+              resetToggleState()
+              listener?.onSwitchToQwerty()
+            }
+            KeyAction.OPEN_SYMBOLS -> {
+              resetToggleState()
+              listener?.onOpenSymbols()
+            }
           }
         }
         return true
       }
 
       MotionEvent.ACTION_CANCEL -> {
+        val wasBsSwiping = isBackspaceSwiping
         clearActiveState(animateRelease = false)
+        if (wasBsSwiping) {
+          listener?.onSwipeDeleteCancel()
+        }
         return true
       }
     }
@@ -711,6 +912,10 @@ class ArcKeyboardView @JvmOverloads constructor(
     activePointerId = MotionEvent.INVALID_POINTER_ID
     activeGeom = null
     currentDirection = FlickDirection.CENTER
+    isSpaceCursorDragging = false
+    isBackspaceSwiping = false
+    backspaceSwipeSteps = 0
+    backspaceDidRepeat = false
     previewListener?.onHidePreview()
     invalidate()
   }

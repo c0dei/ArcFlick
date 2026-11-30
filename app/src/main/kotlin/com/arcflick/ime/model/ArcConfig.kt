@@ -105,6 +105,19 @@ enum class FlickPreviewStyle(val label: String) {
   FIVE_WAY_SQUARE("5方向（四角型）"),
 }
 
+enum class HapticStrength(val label: String) {
+  OFF("オフ"),
+  LIGHT("弱め"),
+  MEDIUM("標準"),
+  STRONG("強め"),
+}
+
+enum class LandscapeLayoutMode(val label: String) {
+  FOLLOW_PORTRAIT("縦画面と同じ"),
+  FLAT_FULL("横画面はフラット全幅"),
+  QWERTY("横画面は自動で QWERTY"),
+}
+
 enum class ArcPreset(
   val label: String,
   val columnTiltDeg: Float,
@@ -198,6 +211,30 @@ data class ArcConfig(
   val customFontSeq: Long = 0L,
   val enableAnimations: Boolean = true,
   val enableLearning: Boolean = true,
+  /** トグル入力（同じキー連続タップで文字切替）。OFF = フリック専用（連続タップで同文字を高速入力）。 */
+  val enableToggleInput: Boolean = false,
+  /** スペースキーを左右になぞってカーソル移動する機能。 */
+  val enableSpaceCursorMove: Boolean = true,
+  /** ⌫ キーを左スワイプして単語・文節を一括選択削除する機能。 */
+  val enableSwipeDelete: Boolean = true,
+  /** キー押下時のバイブレーション強度（権限不要の HapticFeedback）。 */
+  val hapticStrength: HapticStrength = HapticStrength.MEDIUM,
+  /** フリック方向が切り替わったときの振動フィードバック。 */
+  val enableFlickHaptic: Boolean = true,
+  /** キー操作音（システム音量に連動）。 */
+  val enableKeySound: Boolean = false,
+  /** キー操作音の音量倍率（10〜100%、システム音量に掛けて適用）。 */
+  val keySoundVolumePercent: Int = 50,
+  /** 横画面時のレイアウト自動切替モード。 */
+  val landscapeLayoutMode: LandscapeLayoutMode = LandscapeLayoutMode.FOLLOW_PORTRAIT,
+  /** カスタム背景画像を表示するかどうか。 */
+  val enableBackgroundImage: Boolean = false,
+  /** 背景画像の暗さオーバーレイ（0〜85%）。 */
+  val backgroundDimPercent: Int = 45,
+  /** 背景画像のぼかし強度（0〜24）。 */
+  val backgroundBlurRadius: Int = 0,
+  /** 背景画像再読み込みトリガ用カウンタ。 */
+  val customBgSeq: Long = 0L,
 ) {
   fun applyPreset(preset: ArcPreset): ArcConfig = copy(
     columnTiltDeg = preset.columnTiltDeg,
@@ -236,6 +273,18 @@ data class ArcConfig(
     private const val KEY_CUSTOM_FONT_SEQ = "custom_font_seq"
     private const val KEY_ANIMATIONS = "enable_animations"
     private const val KEY_LEARNING = "enable_learning"
+    private const val KEY_TOGGLE_INPUT = "enable_toggle_input"
+    private const val KEY_SPACE_CURSOR_MOVE = "enable_space_cursor_move"
+    private const val KEY_SWIPE_DELETE = "enable_swipe_delete"
+    private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
+    private const val KEY_FLICK_HAPTIC = "enable_flick_haptic"
+    private const val KEY_KEY_SOUND = "enable_key_sound"
+    private const val KEY_KEY_SOUND_VOLUME = "key_sound_volume_percent"
+    private const val KEY_LANDSCAPE_MODE = "landscape_layout_mode"
+    private const val KEY_ENABLE_BG_IMAGE = "enable_background_image"
+    private const val KEY_BG_DIM_PERCENT = "background_dim_percent"
+    private const val KEY_BG_BLUR_RADIUS = "background_blur_radius"
+    private const val KEY_CUSTOM_BG_SEQ = "custom_bg_seq"
 
     fun prefs(context: Context): SharedPreferences =
       context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -255,6 +304,12 @@ data class ArcConfig(
       val fontName = p.getString(KEY_FONT_FAMILY, d.fontFamily.name)
       val fontFamily = runCatching { KeyboardFontFamily.valueOf(fontName ?: d.fontFamily.name) }
         .getOrDefault(d.fontFamily)
+      val hapticName = p.getString(KEY_HAPTIC_STRENGTH, d.hapticStrength.name)
+      val hapticStrength = runCatching { HapticStrength.valueOf(hapticName ?: d.hapticStrength.name) }
+        .getOrDefault(d.hapticStrength)
+      val landName = p.getString(KEY_LANDSCAPE_MODE, d.landscapeLayoutMode.name)
+      val landscapeMode = runCatching { LandscapeLayoutMode.valueOf(landName ?: d.landscapeLayoutMode.name) }
+        .getOrDefault(d.landscapeLayoutMode)
       return ArcConfig(
         isRightHanded = p.getBoolean(KEY_RIGHT_HANDED, d.isRightHanded),
         columnTiltDeg = p.getFloat(KEY_COLUMN_TILT, d.columnTiltDeg),
@@ -280,6 +335,18 @@ data class ArcConfig(
         customFontSeq = p.getLong(KEY_CUSTOM_FONT_SEQ, d.customFontSeq),
         enableAnimations = p.getBoolean(KEY_ANIMATIONS, d.enableAnimations),
         enableLearning = p.getBoolean(KEY_LEARNING, d.enableLearning),
+        enableToggleInput = p.getBoolean(KEY_TOGGLE_INPUT, d.enableToggleInput),
+        enableSpaceCursorMove = p.getBoolean(KEY_SPACE_CURSOR_MOVE, d.enableSpaceCursorMove),
+        enableSwipeDelete = p.getBoolean(KEY_SWIPE_DELETE, d.enableSwipeDelete),
+        hapticStrength = hapticStrength,
+        enableFlickHaptic = p.getBoolean(KEY_FLICK_HAPTIC, d.enableFlickHaptic),
+        enableKeySound = p.getBoolean(KEY_KEY_SOUND, d.enableKeySound),
+        keySoundVolumePercent = p.getInt(KEY_KEY_SOUND_VOLUME, d.keySoundVolumePercent).coerceIn(10, 100),
+        landscapeLayoutMode = landscapeMode,
+        enableBackgroundImage = p.getBoolean(KEY_ENABLE_BG_IMAGE, d.enableBackgroundImage),
+        backgroundDimPercent = p.getInt(KEY_BG_DIM_PERCENT, d.backgroundDimPercent).coerceIn(0, 85),
+        backgroundBlurRadius = p.getInt(KEY_BG_BLUR_RADIUS, d.backgroundBlurRadius).coerceIn(0, 24),
+        customBgSeq = p.getLong(KEY_CUSTOM_BG_SEQ, d.customBgSeq),
       )
     }
 
@@ -309,6 +376,18 @@ data class ArcConfig(
         .putLong(KEY_CUSTOM_FONT_SEQ, config.customFontSeq)
         .putBoolean(KEY_ANIMATIONS, config.enableAnimations)
         .putBoolean(KEY_LEARNING, config.enableLearning)
+        .putBoolean(KEY_TOGGLE_INPUT, config.enableToggleInput)
+        .putBoolean(KEY_SPACE_CURSOR_MOVE, config.enableSpaceCursorMove)
+        .putBoolean(KEY_SWIPE_DELETE, config.enableSwipeDelete)
+        .putString(KEY_HAPTIC_STRENGTH, config.hapticStrength.name)
+        .putBoolean(KEY_FLICK_HAPTIC, config.enableFlickHaptic)
+        .putBoolean(KEY_KEY_SOUND, config.enableKeySound)
+        .putInt(KEY_KEY_SOUND_VOLUME, config.keySoundVolumePercent.coerceIn(10, 100))
+        .putString(KEY_LANDSCAPE_MODE, config.landscapeLayoutMode.name)
+        .putBoolean(KEY_ENABLE_BG_IMAGE, config.enableBackgroundImage)
+        .putInt(KEY_BG_DIM_PERCENT, config.backgroundDimPercent.coerceIn(0, 85))
+        .putInt(KEY_BG_BLUR_RADIUS, config.backgroundBlurRadius.coerceIn(0, 24))
+        .putLong(KEY_CUSTOM_BG_SEQ, config.customBgSeq)
         .apply()
     }
   }

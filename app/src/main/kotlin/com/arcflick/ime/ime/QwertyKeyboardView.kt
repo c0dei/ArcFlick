@@ -32,7 +32,13 @@ class QwertyKeyboardView @JvmOverloads constructor(
   interface Listener {
     fun onCommitText(text: String)
     fun onBackspace()
+    fun onSwipeDeleteStart()
+    fun onSwipeDeleteUpdate(stepsLeft: Int)
+    fun onSwipeDeleteCommit()
+    fun onSwipeDeleteCancel()
     fun onSpace()
+    fun onCursorLeft()
+    fun onCursorRight()
     fun onEnter()
     fun onSwitchToArc12()
   }
@@ -72,6 +78,7 @@ class QwertyKeyboardView @JvmOverloads constructor(
 
   private var config: ArcConfig = ArcConfig.load(context)
   private var navBarBottomInsetPx = 0
+  private var hasBackgroundImage = false
 
   private var currentPage: QPage = QPage.ALPHA
   private var shiftOnce = false
@@ -80,6 +87,13 @@ class QwertyKeyboardView @JvmOverloads constructor(
 
   private var activeKey: QKey? = null
   private var activePressStartMs = 0L
+  private var touchDownX = 0f
+  private var touchDownY = 0f
+  private var isSpaceCursorDragging = false
+  private var spaceLastStepX = 0f
+  private var isBackspaceSwiping = false
+  private var backspaceSwipeSteps = 0
+  private var backspaceDidRepeat = false
 
   private val density = resources.displayMetrics.density
   private fun dp(v: Float): Float = v * density
@@ -87,9 +101,10 @@ class QwertyKeyboardView @JvmOverloads constructor(
   private val repeatHandler = Handler(Looper.getMainLooper())
   private val backspaceRepeat = object : Runnable {
     override fun run() {
-      if (activeKey?.type == QKeyType.BACKSPACE) {
+      if (activeKey?.type == QKeyType.BACKSPACE && !isBackspaceSwiping) {
+        backspaceDidRepeat = true
         listener?.onBackspace()
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        KeyboardFeedbackHelper.playStepTick(this@QwertyKeyboardView, config)
         repeatHandler.postDelayed(this, 65L)
       }
     }
@@ -280,9 +295,17 @@ class QwertyKeyboardView @JvmOverloads constructor(
     return key.label
   }
 
+  fun setHasBackgroundImage(enabled: Boolean) {
+    if (hasBackgroundImage == enabled) return
+    hasBackgroundImage = enabled
+    invalidate()
+  }
+
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    canvas.drawColor(bgColor)
+    if (!hasBackgroundImage) {
+      canvas.drawColor(bgColor)
+    }
     val opacityPct = config.keyOpacityPercent.coerceIn(20, 100)
     val fillAlpha = (opacityPct * 255 / 100).coerceIn(50, 255)
     val strokeAlpha = (((opacityPct + 12).coerceAtMost(100)) * 255 / 100).coerceIn(70, 255)
@@ -357,27 +380,107 @@ class QwertyKeyboardView @JvmOverloads constructor(
     return null
   }
 
+  private fun soundTypeFor(type: QKeyType): KeyboardFeedbackHelper.KeySoundType = when (type) {
+    QKeyType.SPACE -> KeyboardFeedbackHelper.KeySoundType.SPACE
+    QKeyType.BACKSPACE -> KeyboardFeedbackHelper.KeySoundType.DELETE
+    QKeyType.ENTER -> KeyboardFeedbackHelper.KeySoundType.RETURN
+    else -> KeyboardFeedbackHelper.KeySoundType.STANDARD
+  }
+
   override fun onTouchEvent(event: MotionEvent): Boolean {
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         val key = findKeyAt(event.x, event.y) ?: return false
         activeKey = key
         activePressStartMs = SystemClock.uptimeMillis()
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        touchDownX = event.x
+        touchDownY = event.y
+        isSpaceCursorDragging = false
+        spaceLastStepX = event.x
+        isBackspaceSwiping = false
+        backspaceSwipeSteps = 0
+        backspaceDidRepeat = false
+
+        KeyboardFeedbackHelper.playKeyPress(this, config, soundTypeFor(key.type))
 
         if (key.type == QKeyType.CHAR) {
           previewListener?.onShowSinglePreview(displayLabel(key), key.rect.centerX(), key.rect.centerY())
         } else if (key.type == QKeyType.BACKSPACE) {
-          listener?.onBackspace()
-          repeatHandler.removeCallbacks(backspaceRepeat)
-          repeatHandler.postDelayed(backspaceRepeat, 350L)
+          if (config.enableSwipeDelete) {
+            repeatHandler.removeCallbacks(backspaceRepeat)
+            repeatHandler.postDelayed(backspaceRepeat, 320L)
+          } else {
+            listener?.onBackspace()
+            repeatHandler.removeCallbacks(backspaceRepeat)
+            repeatHandler.postDelayed(backspaceRepeat, 350L)
+          }
         }
         invalidate()
         return true
       }
 
+      MotionEvent.ACTION_MOVE -> {
+        val key = activeKey ?: return false
+        val mx = event.x
+        val my = event.y
+        when (key.type) {
+          QKeyType.SPACE -> {
+            if (config.enableSpaceCursorMove) {
+              val dx = mx - touchDownX
+              val dy = my - touchDownY
+              if (!isSpaceCursorDragging && kotlin.math.abs(dx) >= dp(14f) && kotlin.math.abs(dx) >= kotlin.math.abs(dy) * 0.8f) {
+                isSpaceCursorDragging = true
+                spaceLastStepX = mx
+              }
+              if (isSpaceCursorDragging) {
+                val stepPx = dp(12f)
+                while (mx - spaceLastStepX >= stepPx) {
+                  spaceLastStepX += stepPx
+                  listener?.onCursorRight()
+                  KeyboardFeedbackHelper.playStepTick(this, config)
+                }
+                while (spaceLastStepX - mx >= stepPx) {
+                  spaceLastStepX -= stepPx
+                  listener?.onCursorLeft()
+                  KeyboardFeedbackHelper.playStepTick(this, config)
+                }
+              }
+            }
+          }
+          QKeyType.BACKSPACE -> {
+            if (config.enableSwipeDelete && !backspaceDidRepeat) {
+              val leftPull = touchDownX - mx
+              if (!isBackspaceSwiping && leftPull >= dp(20f)) {
+                repeatHandler.removeCallbacks(backspaceRepeat)
+                isBackspaceSwiping = true
+                backspaceSwipeSteps = 0
+                listener?.onSwipeDeleteStart()
+              }
+              if (isBackspaceSwiping) {
+                val newSteps = if (leftPull <= dp(12f)) {
+                  0
+                } else {
+                  ((leftPull - dp(12f)) / dp(22f)).toInt() + 1
+                }
+                if (newSteps != backspaceSwipeSteps) {
+                  backspaceSwipeSteps = newSteps
+                  listener?.onSwipeDeleteUpdate(newSteps)
+                  KeyboardFeedbackHelper.playStepTick(this, config)
+                }
+              }
+            }
+          }
+          else -> Unit
+        }
+        return true
+      }
+
       MotionEvent.ACTION_UP -> {
         val key = activeKey
+        val wasSpaceDragging = isSpaceCursorDragging
+        val wasBsSwiping = isBackspaceSwiping
+        val bsSteps = backspaceSwipeSteps
+        val bsRepeated = backspaceDidRepeat
         clearTouch()
         if (key != null) {
           when (key.type) {
@@ -402,8 +505,22 @@ class QwertyKeyboardView @JvmOverloads constructor(
               lastShiftTapMs = now
               invalidate()
             }
-            QKeyType.BACKSPACE -> Unit
-            QKeyType.SPACE -> listener?.onSpace()
+            QKeyType.BACKSPACE -> {
+              if (wasBsSwiping) {
+                if (bsSteps > 0) {
+                  listener?.onSwipeDeleteCommit()
+                } else {
+                  listener?.onSwipeDeleteCancel()
+                }
+              } else if (config.enableSwipeDelete && !bsRepeated) {
+                listener?.onBackspace()
+              }
+            }
+            QKeyType.SPACE -> {
+              if (!wasSpaceDragging) {
+                listener?.onSpace()
+              }
+            }
             QKeyType.ENTER -> listener?.onEnter()
             QKeyType.TO_SYM1 -> {
               currentPage = QPage.SYM1
@@ -427,7 +544,11 @@ class QwertyKeyboardView @JvmOverloads constructor(
       }
 
       MotionEvent.ACTION_CANCEL -> {
+        val wasBsSwiping = isBackspaceSwiping
         clearTouch()
+        if (wasBsSwiping) {
+          listener?.onSwipeDeleteCancel()
+        }
         return true
       }
     }
@@ -437,6 +558,10 @@ class QwertyKeyboardView @JvmOverloads constructor(
   private fun clearTouch() {
     repeatHandler.removeCallbacks(backspaceRepeat)
     activeKey = null
+    isSpaceCursorDragging = false
+    isBackspaceSwiping = false
+    backspaceSwipeSteps = 0
+    backspaceDidRepeat = false
     previewListener?.onHidePreview()
     invalidate()
   }

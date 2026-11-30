@@ -25,6 +25,7 @@ class CandidateGridOverlayView @JvmOverloads constructor(
 ) : LinearLayout(context, attrs) {
 
   var onCandidateSelected: ((Int, ConversionCandidate) -> Unit)? = null
+  var onCandidateLongPressed: ((ConversionCandidate) -> Unit)? = null
   var onClose: (() -> Unit)? = null
 
   private val density = resources.displayMetrics.density
@@ -151,6 +152,10 @@ class CandidateGridOverlayView @JvmOverloads constructor(
               if (col < columns - 1) marginEnd = dp(6f)
             }
             setOnClickListener { onCandidateSelected?.invoke(idx, cand) }
+            setOnLongClickListener {
+              onCandidateLongPressed?.invoke(cand)
+              true
+            }
           }
           row.addView(cell)
         } else {

@@ -74,6 +74,19 @@ class UserLearningStore(context: Context) {
   }
 
   @Synchronized
+  fun remove(reading: String, text: String): Boolean {
+    val list = readingMap[reading] ?: return false
+    val removed = list.removeAll { it.text == text }
+    if (removed) {
+      if (list.isEmpty()) {
+        readingMap.remove(reading)
+      }
+      save()
+    }
+    return removed
+  }
+
+  @Synchronized
   fun clear() {
     readingMap.clear()
     prefs.edit().remove(KEY_DATA).apply()

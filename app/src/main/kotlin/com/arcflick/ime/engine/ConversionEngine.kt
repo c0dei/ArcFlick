@@ -15,6 +15,7 @@ interface ConversionEngine {
   fun convert(reading: String): List<ConversionCandidate>
   fun onCommit(reading: String, candidate: ConversionCandidate) {}
   fun setLearningEnabled(enabled: Boolean) {}
+  fun removeLearningCandidate(reading: String, candidateText: String) {}
   fun clearLearningHistory() {}
   fun reset() {}
   fun close() {}

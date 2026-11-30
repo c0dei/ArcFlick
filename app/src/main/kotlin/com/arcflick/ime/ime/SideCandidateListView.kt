@@ -31,6 +31,7 @@ class SideCandidateListView @JvmOverloads constructor(
 ) : LinearLayout(context, attrs) {
 
   var onCandidateSelected: ((Int, ConversionCandidate) -> Unit)? = null
+  var onCandidateLongPressed: ((ConversionCandidate) -> Unit)? = null
 
   private val density = resources.displayMetrics.density
   private fun dp(v: Float): Int = (v * density).toInt()
@@ -151,6 +152,10 @@ class SideCandidateListView @JvmOverloads constructor(
             bottomMargin = dp(5f)
           }
           setOnClickListener { onCandidateSelected?.invoke(index, candidate) }
+          setOnLongClickListener {
+            onCandidateLongPressed?.invoke(candidate)
+            true
+          }
         }
         itemViews.add(tv)
         listContainer.addView(tv)

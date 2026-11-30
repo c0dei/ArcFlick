@@ -23,6 +23,8 @@ class ClipboardHistoryManager(context: Context) {
 
   private val items = mutableListOf<ClipboardItem>()
   var onChanged: (() -> Unit)? = null
+  /** false の間（シークレットモード等）は新規クリップボード記録を停止する。 */
+  var captureEnabled: Boolean = true
 
   private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
     captureCurrentClipboard()
@@ -48,6 +50,7 @@ class ClipboardHistoryManager(context: Context) {
   }
 
   fun captureCurrentClipboard() {
+    if (!captureEnabled) return
     val clip = try {
       clipboard?.primaryClip
     } catch (_: Exception) {

@@ -1,7 +1,7 @@
 # ArcFlick 開発・運用引き継ぎドキュメント（HANDOFF）
 
 最終更新日: 2026-11-30  
-最新リリース: **v1.0.0**（https://github.com/c0dei/ArcFlick/releases/tag/v1.0.0）  
+最新リリース: **v1.1.0**（https://github.com/c0dei/ArcFlick/releases/tag/v1.1.0）  
 GitHub リポジトリ: https://github.com/c0dei/ArcFlick
 
 このドキュメントは、チャットセッションをクリアした後でも次回すぐに開発・ビルド・リリース作業を再開できるよう、ArcFlick の全体像・環境・設計上の制約・ハマりどころをまとめたものです。
@@ -15,7 +15,7 @@ GitHub リポジトリ: https://github.com/c0dei/ArcFlick
 - **絶対ルール（プライバシー・権限）**:
   - **完全オフライン設計**: `AndroidManifest.xml` に `INTERNET` 権限やネットワーク系権限を**絶対に追加しない**。
   - **クラウド自動バックアップ無効**: `android:allowBackup="false"` を維持する（学習履歴・クリップボード履歴がクラウドへ送信されないようにするため）。
-  - **不要権限ゼロ**: カスタムフォント読み込みも Android 標準の `ACTION_OPEN_DOCUMENT`（SAF）を使用し、ストレージ権限は要求しない。
+  - **不要権限ゼロ**: カスタムフォント・背景画像読み込みも Android 標準の SAF / Photo Picker を使用し、ストレージ権限は要求しない（バイブ強度調整用の通常権限 `VIBRATE` のみ使用）。
 
 ---
 
@@ -28,7 +28,7 @@ GitHub リポジトリ: https://github.com/c0dei/ArcFlick
 - **Android SDK**: `C:\Users\kodai\AppData\Local\Android\Sdk`（`compileSdk = 36` / `targetSdk = 36` / `minSdk = 26`）
 - **実機テスト端末**: Samsung Galaxy `SM-S942C`（Android 17 / API 37, `1080x2340`, 420 dpi）
   - Wi-Fi adb 接続先: `192.168.11.4:5555`
-  - **注意**: 現在スマホには **リリース署名版（`v1.0.0`）** がインストールされている。デバッグ署名版（`assembleDebug`）を上書きすると署名不一致エラーになるため、テスト時はリリースビルド（`assembleRelease`）で上書きするか、デバッグ版を入れる場合は一度 `adb uninstall com.arcflick.ime` が必要。
+  - **注意**: 現在スマホには **リリース署名版（`v1.1.0`）** がインストールされている。デバッグ署名版（`assembleDebug`）を上書きすると署名不一致エラーになるため、テスト時はリリースビルド（`assembleRelease`）で上書きするか、デバッグ版を入れる場合は一度 `adb uninstall com.arcflick.ime` が必要。
 - **GitHub 認証**:
   - `gh` CLI が `c0dei` アカウントでログイン済み。
   - Windows 環境で `git push` が Git Credential Manager の認証待ちで止まる場合は、以下で確実にプッシュできる：
@@ -65,37 +65,45 @@ GitHub リポジトリ: https://github.com/c0dei/ArcFlick
 ## 4. アーキテクチャ・主要ファイル一覧
 
 ### 設定画面（Jetpack Compose / Material You）
-- `app/src/main/kotlin/com/arcflick/ime/MainActivity.kt`
+- `app/src/main/kotlin/com/arcflick/ime/MainActivity.kt` / `ThumbCalibrationDialog.kt`
   - Android OS 設定アプリ風の階層型 UI（`LargeTopAppBar` + 丸角グループ + 5 カテゴリ別サブページ + 各ページ上部のリアルタイム試し打ち欄）。
+  - 画面最下部の実キーボード位置に合わせる親指キャリブレーションウィザード、ユーザー辞書＆定型文管理 UI、背景画像（Photo Picker＋暗さ/ぼかし）、横画面レイアウト切替、打鍵フィードバック（バイブ4段階・キー音音量）を含む。
   - カテゴリ: **テーマと外観** / **レイアウトとサイズ** / **変換候補と表示** / **フリックと入力操作** / **学習・プライバシー・情報**。
 
 ### 設定・モデル・テーマ・フォント
 - `app/src/main/kotlin/com/arcflick/ime/model/ArcConfig.kt`
   - `SharedPreferences`（`arcflick_prefs_v3`）で永続化。IME 側は `OnSharedPreferenceChangeListener` でリアルタイム反映。
-  - `ArcPreset`（標準 / コンパクト / 大きめ / フラット片手 / フラット全幅）、`CandidatePosition`（TOP / SIDE / BOTH）、`FlickPreviewStyle`（SIMPLE / FIVE_WAY_ROUND / FIVE_WAY_SQUARE）。
+  - `ArcPreset`（標準 / コンパクト / 大きめ / フラット片手 / フラット全幅）、`CandidatePosition`（TOP / SIDE / BOTH）、`FlickPreviewStyle`（SIMPLE / FIVE_WAY_ROUND / FIVE_WAY_SQUARE）、`HapticStrength`（OFF / LIGHT / MEDIUM / STRONG）、`LandscapeLayoutMode`（FOLLOW_PORTRAIT / FLAT_FULL / QWERTY）。
   - `KeyboardFontFamily` + `KeyboardFontResolver`：5 種の SIL OFL 日本語フォント同梱（`app/src/main/assets/fonts/`）＋カスタム `.ttf/.otf` インポート（`filesDir/custom_font.ttf`）。
+- `app/src/main/kotlin/com/arcflick/ime/model/KeyboardBackgroundResolver.kt`
+  - Photo Picker（権限不要）＋ `ImageDecoder`（`ALLOCATOR_SOFTWARE`・HEIC/EXIF 回転対応）で背景画像を `filesDir/custom_bg.jpg` へ保存。
+- `app/src/main/kotlin/com/arcflick/ime/model/UserDictionaryStore.kt`
+  - オフラインのユーザー辞書（よみ→単語）＆定型文（スニペット）ストア。
 - `app/src/main/kotlin/com/arcflick/ime/model/KeyboardTheme.kt`
   - 12 テーマ（SYSTEM / DARK / AMOLED / LIGHT / Catppuccin Mocha・Latte / Tokyo Night / GitHub Dark・Light / Nord / Dracula / Gruvbox Dark）。
-- `app/src/main/kotlin/com/arcflick/ime/model/JapaneseFlickLayout.kt`
+- `app/src/main/kotlin/com/arcflick/ime/model/FlickKey.kt`
   - かな 12 キー / 英字 12 キー（小文字のみ、`a/A` で大文字小文字切替）/ 数字 12 キー（Samsung 準拠サブラベル）の定義。
 - `app/src/main/kotlin/com/arcflick/ime/model/ClipboardHistoryManager.kt`
-  - 最大 25 件のオフライン クリップボード履歴（ピン留め・個別削除・未ピン一括消去）。
+  - 最大 25 件のオフライン クリップボード履歴（ピン留め・個別削除・未ピン一括消去・シークレットモード時の記録停止対応）。
 
 ### IME サービス & ビュー（`app/src/main/kotlin/com/arcflick/ime/ime/`）
-- `ArcFlickImeService.kt` — IME 本体。部分変換（`←`/`→`）、カーソル位置同期、設定・テーマ・フォントの即時反映、各パネルの開閉制御。
-- `ArcKeyboardView.kt` — 扇形 4×5 フリックキーボード。フラット全幅対応、極座標フリック判定、白モノクローム地球アイコン、キー不透明度（20%〜100%、横候補表示中の自動半透明）。
-- `QwertyKeyboardView.kt` — Samsung 準拠 5 段 QWERTY ＋ `1/2`・`2/2` 記号ページ（最下段のウェイト固定で `改行` キー幅がズレない）、キー不透明度・フォント対応。
+- `ArcFlickImeService.kt` — IME 本体。部分変換（`←`/`→`）、カーソル位置同期、手動シークレットモード、インライン日付・時刻・計算変換、背景画像・横画面レイアウト自動切替、各パネルの開閉制御。
+- `KeyboardFeedbackHelper.kt` — `VibratorManager`（強度4段階）＆ `AudioManager`（`STREAM_SYSTEM` 音量連動＋アプリ内倍率）による打鍵フィードバック。
+- `ArcKeyboardView.kt` — 扇形 4×5 フリックキーボード。フラット全幅対応、極座標フリック判定、スペースキーなぞりカーソル移動、`⌫` 左スワイプ一括削除（右戻しキャンセル）、トグル入力 ON/OFF、白モノクローム地球アイコン、キー不透明度（20%〜100%）。
+- `QwertyKeyboardView.kt` — Samsung 準拠 5 段 QWERTY ＋ `1/2`・`2/2` 記号ページ、スペースキーなぞりカーソル移動、`⌫` 左スワイプ一括削除、キー不透明度・背景透過・フォント対応。
 - `FlickPreviewOverlayView.kt` — 非タッチ `PopupWindow` によるフリックプレビュー（全段でキー上端からの距離を完全統一）。シンプル・丸型（個別枠線なし）・四角型、キーボード傾き連動回転 ON/OFF 対応。
-- `CandidateBarView.kt` — 上部候補バー。画面幅折り返し＋縦スクロール（1段/2段）。横候補のみモード時はツールバー専用 1 段表示（`📅 / ☺ / !? / 📋 / ⇄ / ⚙` + `⌄`）。
-- `SideCandidateListView.kt` — `ArcKeyboardView` の**背面**に配置される縦並び候補リスト（画面幅約 62%）。候補表示中はキーが半透明になり全文が透けて見え、空きスペース側の露出部分をタップ・スクロール可能。
-- `CandidateGridOverlayView.kt` — `⌄` で展開する 3 列候補グリッド（フォント・文字サイズ・ナビゲーションバー余白対応）。
+- `CandidateBarView.kt` — 上部候補バー。固定チップ高による画面幅折り返し＋縦スクロール（1段/2段、次行見切れ＆顔文字高さブレなし）。`⌄` で上端を動かさずそのまま下方向（キーボード領域）へ展開。ツールバー（`📅 / ☺ / !? / 📋 / ↔ / ⇄ / ⚙`）＋左ステータス欄タップで手動シークレットモード切替。
+- `SideCandidateListView.kt` — `ArcKeyboardView` の**背面**に配置される縦並び候補リスト（画面幅約 62%）。長押しアクション対応。
+- `CandidateActionOverlayView.kt` — 候補長押しメニュー（学習履歴から個別削除・ユーザー辞書登録・定型文保存）。
+- `TextEditPanelView.kt` — 十字カーソル（長押し連続移動）・範囲選択トグル・行頭/行末・元に戻す/やり直す・全選択・コピー・切り取り・貼り付け・選択解除・`⌫`。
 - `CalendarPanelView.kt` — FLKB 風カレンダー日付入力（`<` / `>` / `⌫`、相対日数表示、`あいう` / `今日` / `明日` / `書式` で 5 書式切替）。
-- `SymbolPanelView.kt` / `EmojiPanelView.kt` / `ClipboardPanelView.kt` — カテゴリ別記号・絵文字・クリップボード履歴パネル（いずれもタップハイライト・ナビゲーションバー余白対応）。
+- `SymbolPanelView.kt` / `EmojiPanelView.kt` / `ClipboardPanelView.kt` — カテゴリ別記号・絵文字・クリップボード履歴＆定型文タブパネル（いずれもタップハイライト・ナビゲーションバー余白対応）。
 
 ### 変換エンジン（`app/src/main/kotlin/com/arcflick/ime/engine/`）
 - `ConversionEngine.kt` — 共通インターフェース。
-- `MozcConversionEngine.kt` / `MozcWireCodec.kt` — 依存ゼロの Protobuf ワイヤコーデックによる Mozc セッション制御（変換・学習 ON/OFF・シークレットモード・履歴クリア）。
-- `UserLearningStore.kt` — オフライン変換頻度学習ストア（`clear()` でリセット可能）。
+- `MozcConversionEngine.kt` / `MozcWireCodec.kt` — 依存ゼロの Protobuf ワイヤコーデックによる Mozc セッション制御（変換・学習 ON/OFF・個別学習削除・シークレットモード・履歴クリア）。
+- `InlineConversionProvider.kt` — 完全オフラインの日付・時刻キーワード変換（「きょう」「いま」等）と末尾 `=` 簡易四則演算パーサー。
+- `UserLearningStore.kt` — オフライン変換頻度学習ストア（個別削除・リセット対応）。
 
 ### アイコン・リソース
 - `app/src/main/res/drawable/ic_launcher_background.xml` / `ic_launcher_foreground.xml`

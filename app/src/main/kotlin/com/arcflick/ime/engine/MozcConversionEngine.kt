@@ -110,6 +110,11 @@ class MozcConversionEngine(context: Context) : ConversionEngine {
   }
 
   @Synchronized
+  override fun removeLearningCandidate(reading: String, candidateText: String) {
+    learningStore.remove(reading, candidateText)
+  }
+
+  @Synchronized
   override fun clearLearningHistory() {
     learningStore.clear()
     if (ready && sessionId != 0L) {

@@ -4,7 +4,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
@@ -17,10 +20,12 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import com.arcflick.ime.MainActivity
 import com.arcflick.ime.engine.ConversionCandidate
 import com.arcflick.ime.engine.ConversionEngine
+import com.arcflick.ime.engine.InlineConversionProvider
 import com.arcflick.ime.engine.MozcConversionEngine
 import com.arcflick.ime.model.ArcConfig
 import com.arcflick.ime.model.CandidatePosition
@@ -29,13 +34,18 @@ import com.arcflick.ime.model.FlickDirection
 import com.arcflick.ime.model.FlickKey
 import com.arcflick.ime.model.InputMode
 import com.arcflick.ime.model.JapaneseFlickLayout
+import com.arcflick.ime.model.KeyboardBackgroundResolver
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
+import com.arcflick.ime.model.LandscapeLayoutMode
+import com.arcflick.ime.model.UserDictionaryStore
 
 class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
 
   private var candidateBarView: CandidateBarView? = null
   private var keyboardAreaFrame: FrameLayout? = null
+  private var backgroundImageView: ImageView? = null
+  private var backgroundDimView: View? = null
   private var arcKeyboardView: ArcKeyboardView? = null
   private var qwertyKeyboardView: QwertyKeyboardView? = null
   private var sideCandidateListView: SideCandidateListView? = null
@@ -44,6 +54,8 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   private var emojiPanelView: EmojiPanelView? = null
   private var symbolPanelView: SymbolPanelView? = null
   private var clipboardPanelView: ClipboardPanelView? = null
+  private var textEditPanelView: TextEditPanelView? = null
+  private var candidateActionOverlayView: CandidateActionOverlayView? = null
   private var previewPopup: FlickPreviewPopup? = null
 
   private lateinit var conversionEngine: ConversionEngine
@@ -53,6 +65,9 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   private var currentPalette: KeyboardPalette = KeyboardThemes.DARK
   /** true = QWERTY（英字＋2ページ記号）、false = 扇形 12 キー（かな/英字12/数字12） */
   private var isQwertyMode: Boolean = false
+  /** 横画面で自動 QWERTY へ切り替えた場合に縦画面復帰時に戻すための記憶フラグ */
+  private var autoSwitchedQwertyInLandscape: Boolean = false
+  private var portraitQwertyBeforeLandscape: Boolean = false
   private var inputMode: InputMode = InputMode.KANA
   private val composingReading = StringBuilder()
   /** 未確定文字列内の変換区切り位置（1..composingReading.length）。矢印キーで任意位置に調整可能。 */
@@ -66,6 +81,20 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   private var isEmojiPanelOpen: Boolean = false
   private var isSymbolPanelOpen: Boolean = false
   private var isClipboardOpen: Boolean = false
+  private var isTextEditOpen: Boolean = false
+  /** ツールバー左ステータス欄タップで切り替える手動シークレットモード（学習＆クリップボード記録を一時停止） */
+  private var manualSecretMode: Boolean = false
+  /** `=` 入力直後のインライン計算結果候補を表示中かどうか */
+  private var isShowingFormulaCandidates: Boolean = false
+
+  // ⌫ 左スワイプ一括削除の状態
+  private var swipeDeleteActive: Boolean = false
+  private var swipeDeleteWasComposing: Boolean = false
+  private var swipeDeleteComposingBackup: String = ""
+  private var swipeDeleteComposingSplitBackup: Int = 0
+  private var swipeDeleteAnchorEnd: Int = -1
+  private var swipeDeleteBoundaries: List<Int> = emptyList()
+  private var swipeDeleteCurrentSteps: Int = 0
 
   private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
     if (key == KEY_LEARNING_CLEAR_SEQ) {
@@ -116,15 +145,52 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
       )
     }
 
+    val topBarSpacer = View(this).apply {
+      layoutParams = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        dp(46f),
+      )
+    }
+
+    var latestKbHeightPx = 0
+    var latestBarCollapsedHeightPx = dp(46f)
+
     val topBar = CandidateBarView(this).apply {
       onCandidateSelected = { _, candidate -> commitCandidate(candidate) }
+      onCandidateLongPressed = { candidate -> openCandidateActionOverlay(candidate) }
+      onToggleSecretMode = { toggleManualSecretMode() }
       onToggleExpand = { toggleCandidateGrid() }
       onToggleCalendar = { toggleCalendarPanel() }
       onToggleEmoji = { toggleEmojiPanel() }
       onToggleSymbols = { toggleSymbolPanel() }
       onToggleClipboard = { toggleClipboardPanel() }
+      onToggleTextEdit = { toggleTextEditPanel() }
       onToggleHand = { onToggleHand() }
       onOpenSettings = { openSettingsActivity() }
+      onCollapsedHeightChanged = { collapsedH ->
+        latestBarCollapsedHeightPx = collapsedH
+        val lp = topBarSpacer.layoutParams
+        if (lp.height != collapsedH) {
+          lp.height = collapsedH
+          topBarSpacer.layoutParams = lp
+        }
+        if (latestKbHeightPx > 0) {
+          setExpandedTargetHeight(collapsedH + latestKbHeightPx)
+          candidateActionOverlayView?.let { ov ->
+            val ovLp = ov.layoutParams
+            val totalH = collapsedH + latestKbHeightPx
+            if (ovLp.height != totalH) {
+              ovLp.height = totalH
+              ov.layoutParams = ovLp
+            }
+          }
+        }
+      }
+      layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        dp(46f),
+        Gravity.TOP,
+      )
     }
     candidateBarView = topBar
 
@@ -182,9 +248,20 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
         override fun onCommitText(text: String) {
           commitCurrentComposing()
           currentInputConnection?.commitText(text, 1)
+          if (text == "=" || text == "＝") {
+            checkInlineFormulaCandidates()
+          } else if (isShowingFormulaCandidates) {
+            clearFormulaCandidates()
+          }
         }
         override fun onBackspace() = this@ArcFlickImeService.onBackspace()
+        override fun onSwipeDeleteStart() = this@ArcFlickImeService.onSwipeDeleteStart()
+        override fun onSwipeDeleteUpdate(stepsLeft: Int) = this@ArcFlickImeService.onSwipeDeleteUpdate(stepsLeft)
+        override fun onSwipeDeleteCommit() = this@ArcFlickImeService.onSwipeDeleteCommit()
+        override fun onSwipeDeleteCancel() = this@ArcFlickImeService.onSwipeDeleteCancel()
         override fun onSpace() = this@ArcFlickImeService.onSpace()
+        override fun onCursorLeft() = this@ArcFlickImeService.onCursorLeft()
+        override fun onCursorRight() = this@ArcFlickImeService.onCursorRight()
         override fun onEnter() = this@ArcFlickImeService.onEnter()
         override fun onSwitchToArc12() {
           isQwertyMode = false
@@ -217,6 +294,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     val sideList = SideCandidateListView(this).apply {
       visibility = View.GONE
       onCandidateSelected = { _, candidate -> commitCandidate(candidate) }
+      onCandidateLongPressed = { candidate -> openCandidateActionOverlay(candidate) }
       layoutParams = FrameLayout.LayoutParams(
         dp(220f),
         0,
@@ -228,6 +306,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     val gridOverlay = CandidateGridOverlayView(this).apply {
       visibility = View.GONE
       onCandidateSelected = { _, candidate -> commitCandidate(candidate) }
+      onCandidateLongPressed = { candidate -> openCandidateActionOverlay(candidate) }
       onClose = { setCandidateGridExpanded(false) }
       layoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -294,6 +373,14 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
       }
       onTogglePin = { text -> clipboardManager.togglePin(text) }
       onDeleteItem = { text -> clipboardManager.remove(text) }
+      onSaveAsSnippet = { text ->
+        UserDictionaryStore.addSnippet(this@ArcFlickImeService, "", text)
+        clipboardPanelView?.setSnippets(UserDictionaryStore.getSnippets(this@ArcFlickImeService))
+      }
+      onDeleteSnippet = { id ->
+        UserDictionaryStore.removeSnippet(this@ArcFlickImeService, id)
+        clipboardPanelView?.setSnippets(UserDictionaryStore.getSnippets(this@ArcFlickImeService))
+      }
       onClearUnpinned = { clipboardManager.clearUnpinned() }
       onClose = { setClipboardPanelOpen(false) }
       layoutParams = FrameLayout.LayoutParams(
@@ -304,17 +391,108 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     }
     clipboardPanelView = clipPanel
 
+    val editPanel = TextEditPanelView(this).apply {
+      visibility = View.GONE
+      onMoveCursor = { dir, selecting -> performTextEditMove(dir, selecting) }
+      onSelectAll = {
+        commitCurrentComposing(commitAll = true)
+        currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+      }
+      onCopy = {
+        commitCurrentComposing(commitAll = true)
+        currentInputConnection?.performContextMenuAction(android.R.id.copy)
+      }
+      onCut = {
+        commitCurrentComposing(commitAll = true)
+        currentInputConnection?.performContextMenuAction(android.R.id.cut)
+      }
+      onPaste = {
+        commitCurrentComposing(commitAll = true)
+        currentInputConnection?.performContextMenuAction(android.R.id.paste)
+      }
+      onUndo = { performTextEditUndoRedo(isRedo = false) }
+      onRedo = { performTextEditUndoRedo(isRedo = true) }
+      onClearSelection = { clearCurrentSelection() }
+      onBackspace = { this@ArcFlickImeService.onBackspace() }
+      onClose = { setTextEditPanelOpen(false) }
+      layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        0,
+        Gravity.TOP,
+      )
+    }
+    textEditPanelView = editPanel
+
+    val actionOverlay = CandidateActionOverlayView(this).apply {
+      visibility = View.GONE
+      onRemoveLearning = { reading, candidateText ->
+        conversionEngine.removeLearningCandidate(reading, candidateText)
+        dismissCandidateActionOverlay()
+        if (composingReading.isNotEmpty()) {
+          refreshCandidates()
+        }
+      }
+      onAddUserDict = { reading, candidateText ->
+        UserDictionaryStore.addDictEntry(this@ArcFlickImeService, reading, candidateText)
+        dismissCandidateActionOverlay()
+        if (composingReading.isNotEmpty()) {
+          refreshCandidates()
+        }
+      }
+      onSaveSnippet = { candidateText ->
+        UserDictionaryStore.addSnippet(this@ArcFlickImeService, "", candidateText)
+        clipboardPanelView?.setSnippets(UserDictionaryStore.getSnippets(this@ArcFlickImeService))
+        dismissCandidateActionOverlay()
+      }
+      onDismiss = { dismissCandidateActionOverlay() }
+      layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        0,
+        Gravity.TOP,
+      )
+    }
+    candidateActionOverlayView = actionOverlay
+
+    val bgImage = ImageView(this).apply {
+      scaleType = ImageView.ScaleType.CENTER_CROP
+      visibility = View.GONE
+      layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        0,
+        Gravity.TOP,
+      )
+    }
+    backgroundImageView = bgImage
+
+    val bgDim = View(this).apply {
+      visibility = View.GONE
+      layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        0,
+        Gravity.TOP,
+      )
+    }
+    backgroundDimView = bgDim
+
     // キーボード本体の実高さに合わせて各オーバーレイパネルの高さを同期する
     val syncKbOverlayHeight = View.OnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
       val h = bottom - top
       if (h > 0 && v.visibility == View.VISIBLE) {
+        latestKbHeightPx = h
         kbArea.post {
-          for (child in listOf(sideList, gridOverlay, calPanel, emojiPanel, symPanel, clipPanel)) {
+          for (child in listOf(bgImage, bgDim, sideList, gridOverlay, calPanel, emojiPanel, symPanel, clipPanel, editPanel)) {
             val lp = child.layoutParams
             if (lp.height != h) {
               lp.height = h
               child.layoutParams = lp
             }
+          }
+          val totalH = latestBarCollapsedHeightPx + h
+          topBar.setExpandedTargetHeight(totalH)
+          val ovLp = actionOverlay.layoutParams
+          if (ovLp.height != totalH) {
+            ovLp.height = totalH
+            actionOverlay.layoutParams = ovLp
           }
         }
       }
@@ -322,7 +500,9 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     arcKb.addOnLayoutChangeListener(syncKbOverlayHeight)
     qwertyKb.addOnLayoutChangeListener(syncKbOverlayHeight)
 
-    // 横並び候補はキーボードの背面に配置し、候補表示中はキーを半透明にして全文が透けて見えるようにする
+    // 背景画像・暗さオーバーレイを最背面、その上に横並び候補・キーボード本体を配置
+    kbArea.addView(bgImage)
+    kbArea.addView(bgDim)
     kbArea.addView(sideList)
     kbArea.addView(arcKb)
     kbArea.addView(qwertyKb)
@@ -331,10 +511,14 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     kbArea.addView(emojiPanel)
     kbArea.addView(symPanel)
     kbArea.addView(clipPanel)
+    kbArea.addView(editPanel)
 
-    mainColumn.addView(topBar)
+    mainColumn.addView(topBarSpacer)
     mainColumn.addView(kbArea)
     rootFrame.addView(mainColumn)
+    // 上部候補バーは rootFrame 上端に重ね、展開時に上端を動かさず下方向（キーボード領域）へ広がる
+    rootFrame.addView(topBar)
+    rootFrame.addView(actionOverlay)
 
     applyConfig(ArcConfig.load(this))
     return rootFrame
@@ -345,7 +529,10 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   private fun applyConfig(config: ArcConfig) {
     currentConfig = config
     if (::conversionEngine.isInitialized) {
-      conversionEngine.setLearningEnabled(config.enableLearning)
+      conversionEngine.setLearningEnabled(effectiveLearningEnabled())
+    }
+    if (::clipboardManager.isInitialized) {
+      clipboardManager.captureEnabled = !manualSecretMode
     }
     val palette = KeyboardThemes.resolve(this, config.themePreset)
     currentPalette = palette
@@ -353,8 +540,62 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     candidateBarView?.applyTheme(palette)
     candidateBarView?.applyTypography(config.fontFamily, config.fontScalePercent, config.customFontSeq)
     candidateBarView?.setRowCount(config.candidateBarRows)
+    val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    if (isLandscape && config.landscapeLayoutMode == LandscapeLayoutMode.QWERTY) {
+      if (!autoSwitchedQwertyInLandscape) {
+        portraitQwertyBeforeLandscape = isQwertyMode
+        autoSwitchedQwertyInLandscape = true
+      }
+      isQwertyMode = true
+    } else if (autoSwitchedQwertyInLandscape) {
+      isQwertyMode = portraitQwertyBeforeLandscape
+      autoSwitchedQwertyInLandscape = false
+    }
+
+    val effectiveArcConfig = if (isLandscape && config.landscapeLayoutMode == LandscapeLayoutMode.FLAT_FULL) {
+      config.copy(columnTiltDeg = 0f, flatFullWidth = true)
+    } else {
+      config
+    }
+
+    val bgBmp = if (config.enableBackgroundImage) KeyboardBackgroundResolver.loadBitmap(this) else null
+    val hasBg = bgBmp != null
+    backgroundImageView?.apply {
+      if (hasBg) {
+        setImageBitmap(bgBmp)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          val blur = config.backgroundBlurRadius.coerceIn(0, 24).toFloat()
+          setRenderEffect(
+            if (blur > 0.5f) {
+              RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
+            } else {
+              null
+            },
+          )
+        }
+        visibility = View.VISIBLE
+      } else {
+        setImageDrawable(null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          setRenderEffect(null)
+        }
+        visibility = View.GONE
+      }
+    }
+    backgroundDimView?.apply {
+      if (hasBg) {
+        val dimAlpha = (config.backgroundDimPercent.coerceIn(0, 85) * 255 / 100).coerceIn(0, 220)
+        setBackgroundColor(Color.argb(dimAlpha, 0, 0, 0))
+        visibility = View.VISIBLE
+      } else {
+        visibility = View.GONE
+      }
+    }
+
+    arcKeyboardView?.setHasBackgroundImage(hasBg)
     arcKeyboardView?.applyTheme(palette)
-    arcKeyboardView?.updateConfig(config)
+    arcKeyboardView?.updateConfig(effectiveArcConfig)
+    qwertyKeyboardView?.setHasBackgroundImage(hasBg)
     qwertyKeyboardView?.applyTheme(palette)
     qwertyKeyboardView?.updateConfig(config)
     sideCandidateListView?.applyTheme(palette)
@@ -365,6 +606,9 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     emojiPanelView?.applyTheme(palette)
     symbolPanelView?.applyTheme(palette)
     clipboardPanelView?.applyTheme(palette)
+    textEditPanelView?.applyTheme(palette)
+    textEditPanelView?.updateConfig(config)
+    candidateActionOverlayView?.applyTheme(palette)
     previewPopup?.applyTheme(palette)
     previewPopup?.applyTypography(config.fontFamily, config.fontScalePercent)
     updateKeyboardVisibility()
@@ -433,6 +677,37 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     setEmojiPanelOpen(false)
     setSymbolPanelOpen(false)
     setClipboardPanelOpen(false)
+    setTextEditPanelOpen(false)
+    dismissCandidateActionOverlay()
+  }
+
+  private fun effectiveLearningEnabled(): Boolean = !manualSecretMode && currentConfig.enableLearning
+
+  private fun toggleManualSecretMode() {
+    manualSecretMode = !manualSecretMode
+    if (::conversionEngine.isInitialized) {
+      conversionEngine.setLearningEnabled(effectiveLearningEnabled())
+    }
+    if (::clipboardManager.isInitialized) {
+      clipboardManager.captureEnabled = !manualSecretMode
+    }
+    candidateBarView?.setSecretModeState(manualSecretMode)
+    updateStatusLabel()
+  }
+
+  private fun openCandidateActionOverlay(candidate: ConversionCandidate) {
+    val overlay = candidateActionOverlayView ?: return
+    val reading = if (isShowingFormulaCandidates) "" else currentTargetReading()
+    overlay.showFor(reading, candidate.text)
+    overlay.visibility = View.VISIBLE
+    if (currentConfig.enableAnimations) {
+      overlay.alpha = 0f
+      overlay.animate().alpha(1f).setDuration(110L).start()
+    }
+  }
+
+  private fun dismissCandidateActionOverlay() {
+    candidateActionOverlayView?.visibility = View.GONE
   }
 
   override fun onFinishInputView(finishingInput: Boolean) {
@@ -447,23 +722,15 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     setEmojiPanelOpen(false)
     setSymbolPanelOpen(false)
     setClipboardPanelOpen(false)
+    setTextEditPanelOpen(false)
     setCandidateGridExpanded(!isCandidateGridExpanded)
   }
 
   private fun setCandidateGridExpanded(expanded: Boolean) {
     isCandidateGridExpanded = expanded && currentCandidates.isNotEmpty()
+    // キーボード領域を覆うオーバーレイは使わず、上部候補バー自体を下方向へ展開する
+    candidateGridOverlayView?.visibility = View.GONE
     candidateBarView?.setExpandedState(isCandidateGridExpanded)
-    val grid = candidateGridOverlayView ?: return
-    if (isCandidateGridExpanded) {
-      grid.setCandidates(currentCandidates, selectedCandidateIndex)
-      grid.visibility = View.VISIBLE
-      if (currentConfig.enableAnimations) {
-        grid.alpha = 0f
-        grid.animate().alpha(1f).setDuration(120L).start()
-      }
-    } else {
-      grid.visibility = View.GONE
-    }
   }
 
   private fun toggleCalendarPanel() {
@@ -471,6 +738,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     setEmojiPanelOpen(false)
     setSymbolPanelOpen(false)
     setClipboardPanelOpen(false)
+    setTextEditPanelOpen(false)
     setCalendarPanelOpen(!isCalendarPanelOpen)
   }
 
@@ -495,6 +763,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     setCalendarPanelOpen(false)
     setSymbolPanelOpen(false)
     setClipboardPanelOpen(false)
+    setTextEditPanelOpen(false)
     setEmojiPanelOpen(!isEmojiPanelOpen)
   }
 
@@ -518,6 +787,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     setCalendarPanelOpen(false)
     setEmojiPanelOpen(false)
     setClipboardPanelOpen(false)
+    setTextEditPanelOpen(false)
     setSymbolPanelOpen(!isSymbolPanelOpen)
   }
 
@@ -541,7 +811,35 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     setCalendarPanelOpen(false)
     setEmojiPanelOpen(false)
     setSymbolPanelOpen(false)
+    setTextEditPanelOpen(false)
     setClipboardPanelOpen(!isClipboardOpen)
+  }
+
+  private fun toggleTextEditPanel() {
+    setCandidateGridExpanded(false)
+    setCalendarPanelOpen(false)
+    setEmojiPanelOpen(false)
+    setSymbolPanelOpen(false)
+    setClipboardPanelOpen(false)
+    setTextEditPanelOpen(!isTextEditOpen)
+  }
+
+  private fun setTextEditPanelOpen(open: Boolean) {
+    isTextEditOpen = open
+    candidateBarView?.setTextEditOpenState(open)
+    val panel = textEditPanelView ?: return
+    if (open) {
+      commitCurrentComposing(commitAll = true)
+      panel.resetSelectionToggle()
+      panel.visibility = View.VISIBLE
+      if (currentConfig.enableAnimations) {
+        panel.alpha = 0f
+        panel.animate().alpha(1f).setDuration(120L).start()
+      }
+    } else {
+      panel.resetSelectionToggle()
+      panel.visibility = View.GONE
+    }
   }
 
   private fun setClipboardPanelOpen(open: Boolean) {
@@ -551,6 +849,7 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     if (open) {
       clipboardManager.captureCurrentClipboard()
       panel.setItems(clipboardManager.getItems())
+      panel.setSnippets(UserDictionaryStore.getSnippets(this))
       panel.visibility = View.VISIBLE
       if (currentConfig.enableAnimations) {
         panel.alpha = 0f
@@ -564,6 +863,11 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   override fun onFlickChar(text: String) {
     setCandidateGridExpanded(false)
     setClipboardPanelOpen(false)
+    setTextEditPanelOpen(false)
+    dismissCandidateActionOverlay()
+    if (isShowingFormulaCandidates) {
+      clearFormulaCandidates()
+    }
     if (inputMode == InputMode.KANA && isKanaComposingChar(text)) {
       val insertPos = composingSplitIndex.coerceIn(0, composingReading.length)
       composingReading.insert(insertPos, text)
@@ -573,7 +877,44 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
     } else {
       commitCurrentComposing(commitAll = true)
       currentInputConnection?.commitText(text, 1)
+      if (text == "=" || text == "＝") {
+        checkInlineFormulaCandidates()
+      }
     }
+  }
+
+  private fun checkInlineFormulaCandidates() {
+    val before = currentInputConnection?.getTextBeforeCursor(48, 0)?.toString().orEmpty()
+    val results = InlineConversionProvider.evaluateTrailingFormula(before)
+    if (results.isEmpty()) return
+    isShowingFormulaCandidates = true
+    currentCandidates = results
+    selectedCandidateIndex = 0
+    syncCandidateViews()
+  }
+
+  private fun clearFormulaCandidates() {
+    if (!isShowingFormulaCandidates) return
+    isShowingFormulaCandidates = false
+    currentCandidates = emptyList()
+    selectedCandidateIndex = 0
+    syncCandidateViews()
+  }
+
+  override fun onToggleReplaceLastChar(text: String) {
+    if (inputMode == InputMode.KANA && composingReading.isNotEmpty() && isKanaComposingChar(text)) {
+      val targetIdx = (composingSplitIndex - 1).coerceIn(0, composingReading.length - 1)
+      composingReading.replace(targetIdx, targetIdx + 1, text)
+      composingSplitIndex = targetIdx + text.length
+      isSelectingCandidate = false
+      refreshCandidates()
+      return
+    }
+    val ic = currentInputConnection ?: return
+    ic.beginBatchEdit()
+    ic.deleteSurroundingText(1, 0)
+    ic.commitText(text, 1)
+    ic.endBatchEdit()
   }
 
   override fun onDakutenSmall() {
@@ -630,6 +971,178 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
       ic.commitText("", 1)
     } else {
       ic.deleteSurroundingText(1, 0)
+    }
+  }
+
+  override fun onSwipeDeleteStart() {
+    swipeDeleteActive = true
+    swipeDeleteCurrentSteps = 0
+    if (composingReading.isNotEmpty()) {
+      swipeDeleteWasComposing = true
+      swipeDeleteComposingBackup = composingReading.toString()
+      swipeDeleteComposingSplitBackup = composingSplitIndex
+      swipeDeleteAnchorEnd = -1
+      swipeDeleteBoundaries = emptyList()
+      return
+    }
+
+    swipeDeleteWasComposing = false
+    swipeDeleteComposingBackup = ""
+    val ic = currentInputConnection ?: return
+    val et = ic.getExtractedText(ExtractedTextRequest(), 0)
+    if (et == null || et.text == null || et.selectionEnd < 0) {
+      swipeDeleteAnchorEnd = -1
+      swipeDeleteBoundaries = emptyList()
+      return
+    }
+    val localEnd = et.selectionEnd.coerceIn(0, et.text.length)
+    swipeDeleteAnchorEnd = et.startOffset + localEnd
+    swipeDeleteBoundaries = computeLeftDeleteBoundaries(et.text.toString(), localEnd, et.startOffset)
+  }
+
+  override fun onSwipeDeleteUpdate(stepsLeft: Int) {
+    if (!swipeDeleteActive) return
+    swipeDeleteCurrentSteps = stepsLeft
+    val ic = currentInputConnection ?: return
+
+    if (swipeDeleteWasComposing) {
+      if (stepsLeft > 0) {
+        // 未確定文字列全体を削除予定として一時非表示
+        ic.setComposingText("", 1)
+      } else {
+        // 右へ戻してキャンセル → 未確定文字列を復元
+        composingReading.clear()
+        composingReading.append(swipeDeleteComposingBackup)
+        composingSplitIndex = swipeDeleteComposingSplitBackup.coerceIn(0, composingReading.length)
+        updateComposingDisplay()
+      }
+      return
+    }
+
+    if (swipeDeleteAnchorEnd < 0) return
+    if (stepsLeft <= 0) {
+      ic.setSelection(swipeDeleteAnchorEnd, swipeDeleteAnchorEnd)
+      return
+    }
+    val targetStart = swipeDeleteBoundaries.getOrElse(stepsLeft - 1) {
+      swipeDeleteBoundaries.lastOrNull() ?: 0
+    }
+    ic.setSelection(targetStart, swipeDeleteAnchorEnd)
+  }
+
+  override fun onSwipeDeleteCommit() {
+    if (!swipeDeleteActive) return
+    val ic = currentInputConnection
+    if (swipeDeleteWasComposing) {
+      if (swipeDeleteCurrentSteps > 0) {
+        ic?.setComposingText("", 1)
+        clearComposingState()
+      } else {
+        updateComposingDisplay()
+      }
+    } else if (ic != null && swipeDeleteCurrentSteps > 0) {
+      val selected = ic.getSelectedText(0)
+      if (!selected.isNullOrEmpty()) {
+        ic.commitText("", 1)
+      }
+    }
+    resetSwipeDeleteState()
+  }
+
+  override fun onSwipeDeleteCancel() {
+    if (!swipeDeleteActive) return
+    val ic = currentInputConnection
+    if (swipeDeleteWasComposing) {
+      composingReading.clear()
+      composingReading.append(swipeDeleteComposingBackup)
+      composingSplitIndex = swipeDeleteComposingSplitBackup.coerceIn(0, composingReading.length)
+      updateComposingDisplay()
+    } else if (ic != null && swipeDeleteAnchorEnd >= 0) {
+      ic.setSelection(swipeDeleteAnchorEnd, swipeDeleteAnchorEnd)
+    }
+    resetSwipeDeleteState()
+  }
+
+  private fun resetSwipeDeleteState() {
+    swipeDeleteActive = false
+    swipeDeleteWasComposing = false
+    swipeDeleteComposingBackup = ""
+    swipeDeleteComposingSplitBackup = 0
+    swipeDeleteAnchorEnd = -1
+    swipeDeleteBoundaries = emptyList()
+    swipeDeleteCurrentSteps = 0
+  }
+
+  private fun computeLeftDeleteBoundaries(text: String, localEnd: Int, startOffset: Int): List<Int> {
+    if (localEnd <= 0) return emptyList()
+    val result = mutableListOf<Int>()
+    var pos = localEnd
+    while (pos > 0) {
+      var next = pos - 1
+      val endCat = charCategory(text[next])
+      var run = 1
+      while (next > 0 && run < 6) {
+        val prevChar = text[next - 1]
+        if (prevChar == '\n') break
+        val prevCat = charCategory(prevChar)
+        if (prevCat != endCat) break
+        next--
+        run++
+      }
+      // 空白の直前に文字がある場合は、空白＋直前の語をまとめず1ステップずつ自然な区切りにする
+      result.add((startOffset + next).coerceAtLeast(0))
+      pos = next
+      if (result.size >= 40) break
+    }
+    return result
+  }
+
+  private fun charCategory(ch: Char): Int = when {
+    ch.isWhitespace() -> 0
+    ch in '\u3040'..'\u309F' || ch == 'ー' -> 1 // ひらがな
+    ch in '\u30A0'..'\u30FF' -> 2 // カタカナ
+    ch in '\u4E00'..'\u9FFF' -> 3 // 漢字
+    ch.isLetterOrDigit() -> 4 // 英数字
+    else -> 5 // 記号・句読点
+  }
+
+  private fun performTextEditMove(direction: TextEditPanelView.Direction, selecting: Boolean) {
+    val ic = currentInputConnection ?: return
+    val keyCode = when (direction) {
+      TextEditPanelView.Direction.UP -> KeyEvent.KEYCODE_DPAD_UP
+      TextEditPanelView.Direction.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+      TextEditPanelView.Direction.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+      TextEditPanelView.Direction.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+      TextEditPanelView.Direction.HOME -> KeyEvent.KEYCODE_MOVE_HOME
+      TextEditPanelView.Direction.END -> KeyEvent.KEYCODE_MOVE_END
+    }
+    val meta = if (selecting) KeyEvent.META_SHIFT_ON else 0
+    val now = android.os.SystemClock.uptimeMillis()
+    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
+    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
+  }
+
+  private fun performTextEditUndoRedo(isRedo: Boolean) {
+    val ic = currentInputConnection ?: return
+    commitCurrentComposing(commitAll = true)
+    val actionId = if (isRedo) android.R.id.redo else android.R.id.undo
+    if (ic.performContextMenuAction(actionId)) return
+    val now = android.os.SystemClock.uptimeMillis()
+    val meta = if (isRedo) {
+      KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
+    } else {
+      KeyEvent.META_CTRL_ON
+    }
+    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
+    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
+  }
+
+  private fun clearCurrentSelection() {
+    val ic = currentInputConnection ?: return
+    val et = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return
+    if (et.selectionEnd >= 0) {
+      val pos = et.startOffset + et.selectionEnd
+      ic.setSelection(pos, pos)
     }
   }
 
@@ -751,8 +1264,17 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   }
 
   private fun refreshCandidates() {
+    isShowingFormulaCandidates = false
     val target = currentTargetReading()
-    currentCandidates = conversionEngine.convert(target)
+    val userDict = UserDictionaryStore.lookupCandidates(this, target)
+    val inlineDate = InlineConversionProvider.candidatesForReading(target)
+    val engineCands = conversionEngine.convert(target)
+    val merged = mutableListOf<ConversionCandidate>()
+    val seen = hashSetOf<String>()
+    for (c in userDict + inlineDate + engineCands) {
+      if (seen.add(c.text)) merged.add(c)
+    }
+    currentCandidates = merged
     selectedCandidateIndex = 0
     updateComposingDisplay()
     syncCandidateViews()
@@ -830,10 +1352,17 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
   }
 
   private fun commitCandidate(candidate: ConversionCandidate) {
+    if (isShowingFormulaCandidates) {
+      currentInputConnection?.commitText(candidate.text, 1)
+      clearFormulaCandidates()
+      return
+    }
     val target = currentTargetReading()
     val tail = currentTailReading()
     currentInputConnection?.commitText(candidate.text, 1)
-    conversionEngine.onCommit(target, candidate)
+    if (effectiveLearningEnabled()) {
+      conversionEngine.onCommit(target, candidate)
+    }
 
     if (tail.isNotEmpty()) {
       // 残りの未確定文字があれば引き続き部分変換を継続する
@@ -894,8 +1423,14 @@ class ArcFlickImeService : InputMethodService(), ArcKeyboardView.Listener {
         InputMode.NUM -> "数字12"
       }
     }
-    val learn = if (currentConfig.enableLearning) "学習ON" else "学習OFF"
-    candidateBarView?.setStatusText("$hand · $mode · $learn")
+    if (manualSecretMode) {
+      candidateBarView?.setStatusText("🔒 シークレット · $mode")
+      candidateBarView?.setSecretModeState(true)
+    } else {
+      val learn = if (currentConfig.enableLearning) "学習ON" else "学習OFF"
+      candidateBarView?.setStatusText("$hand · $mode · $learn")
+      candidateBarView?.setSecretModeState(false)
+    }
   }
 
   companion object {
