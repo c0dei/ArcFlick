@@ -189,6 +189,12 @@ data class ArcConfig(
   val horizontalMarginDp: Float = ArcPreset.STANDARD.horizontalMarginDp,
   val bottomMarginDp: Float = ArcPreset.STANDARD.bottomMarginDp,
   val flatFullWidth: Boolean = false,
+  /** QWERTY キーボードの U 字カーブ角度（0〜24°、0 = フラット）。 */
+  val qwertyCurveDeg: Float = 12f,
+  /** 横画面時に QWERTY キーボードを左右分割して表示するかどうか。 */
+  val qwertyLandscapeSplit: Boolean = true,
+  /** 横画面で左右分割したときの中央スペース幅（画面幅の 10〜36%）。 */
+  val qwertySplitGapPercent: Int = 22,
   val flickThresholdDp: Float = 18f,
   /** キー上端からプレビュー下端までの余白（dp）。全段で均一に適用される。 */
   val flickPreviewOffsetDp: Float = 8f,
@@ -257,6 +263,9 @@ data class ArcConfig(
     private const val KEY_H_MARGIN = "horizontal_margin_dp"
     private const val KEY_B_MARGIN = "bottom_margin_dp"
     private const val KEY_FLAT_FULL_WIDTH = "flat_full_width"
+    private const val KEY_QWERTY_CURVE_DEG = "qwerty_curve_deg"
+    private const val KEY_QWERTY_LANDSCAPE_SPLIT = "qwerty_landscape_split"
+    private const val KEY_QWERTY_SPLIT_GAP_PERCENT = "qwerty_split_gap_percent"
     private const val KEY_FLICK_THRESHOLD = "flick_threshold_dp"
     private const val KEY_PREVIEW_OFFSET = "flick_preview_clearance_dp"
     private const val KEY_ALIGN_FLICK = "align_flick_to_arc"
@@ -319,6 +328,9 @@ data class ArcConfig(
         horizontalMarginDp = p.getFloat(KEY_H_MARGIN, d.horizontalMarginDp),
         bottomMarginDp = p.getFloat(KEY_B_MARGIN, d.bottomMarginDp),
         flatFullWidth = p.getBoolean(KEY_FLAT_FULL_WIDTH, d.flatFullWidth),
+        qwertyCurveDeg = p.getFloat(KEY_QWERTY_CURVE_DEG, d.qwertyCurveDeg).coerceIn(0f, 24f),
+        qwertyLandscapeSplit = p.getBoolean(KEY_QWERTY_LANDSCAPE_SPLIT, d.qwertyLandscapeSplit),
+        qwertySplitGapPercent = p.getInt(KEY_QWERTY_SPLIT_GAP_PERCENT, d.qwertySplitGapPercent).coerceIn(10, 36),
         flickThresholdDp = p.getFloat(KEY_FLICK_THRESHOLD, d.flickThresholdDp),
         flickPreviewOffsetDp = p.getFloat(KEY_PREVIEW_OFFSET, d.flickPreviewOffsetDp),
         alignFlickToArc = p.getBoolean(KEY_ALIGN_FLICK, d.alignFlickToArc),
@@ -360,6 +372,9 @@ data class ArcConfig(
         .putFloat(KEY_H_MARGIN, config.horizontalMarginDp)
         .putFloat(KEY_B_MARGIN, config.bottomMarginDp)
         .putBoolean(KEY_FLAT_FULL_WIDTH, config.flatFullWidth)
+        .putFloat(KEY_QWERTY_CURVE_DEG, config.qwertyCurveDeg.coerceIn(0f, 24f))
+        .putBoolean(KEY_QWERTY_LANDSCAPE_SPLIT, config.qwertyLandscapeSplit)
+        .putInt(KEY_QWERTY_SPLIT_GAP_PERCENT, config.qwertySplitGapPercent.coerceIn(10, 36))
         .putFloat(KEY_FLICK_THRESHOLD, config.flickThresholdDp)
         .putFloat(KEY_PREVIEW_OFFSET, config.flickPreviewOffsetDp)
         .putBoolean(KEY_ALIGN_FLICK, config.alignFlickToArc)

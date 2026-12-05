@@ -1,15 +1,16 @@
 package com.arcflick.ime.ime
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.AttributeSet
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.view.ViewCompat
@@ -18,6 +19,16 @@ import com.arcflick.ime.model.ArcConfig
 import com.arcflick.ime.model.KeyboardFontResolver
 import com.arcflick.ime.model.KeyboardPalette
 import com.arcflick.ime.model.KeyboardThemes
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
 
 /**
  * Samsung キーボード準拠の 5 段 QWERTY（数字行付き）＋ 2 ページ記号キーボード。
@@ -70,7 +81,79 @@ class QwertyKeyboardView @JvmOverloads constructor(
     val label: String,
     val type: QKeyType = QKeyType.CHAR,
     val weight: Float = 1f,
-    val rect: RectF = RectF(),
+    var cx: Float = 0f,
+    var cy: Float = 0f,
+    var keyW: Float = 0f,
+    var keyH: Float = 0f,
+    var rotationDeg: Float = 0f,
+    var flatX0: Float = 0f,
+    var flatX1: Float = 0f,
+    var rowMidY: Float = 0f,
+    var curveMapper: CurveMapper? = null,
+    var useCurvedPath: Boolean = false,
+    val curvedPath: Path = Path(),
+  )
+
+  private data class SplitRow(
+    val left: List<QKey>,
+    val right: List<QKey>,
+    val rightInnerInsetFrac: Float = 0f,
+  )
+
+  /**
+   * 端（u = ±1）で傾き 0（垂直に画面端へ密着）し、中央（u = 0）へ滑らかに沈み込むコサイン曲線マッパー。
+   * - 全幅: u ∈ [-1, +1]
+   * - 分割左半分: u ∈ [-1, 0]
+   * - 分割右半分: u ∈ [0, +1]
+   */
+  private class CurveMapper(
+    val xMin: Float,
+    val xMax: Float,
+    val uStart: Float,
+    val uEnd: Float,
+    val sag: Float,
+  ) {
+    private val spanX = (xMax - xMin).coerceAtLeast(1f)
+    private val duDx = (uEnd - uStart) / spanX
+
+    fun curveY(x: Float): Float {
+      if (sag <= 0.01f) return 0f
+      val t = ((x - xMin) / spanX).coerceIn(0f, 1f)
+      val u = uStart + t * (uEnd - uStart)
+      return sag * 0.5f * (1f + cos(PI * u).toFloat())
+    }
+
+    fun slope(x: Float): Float {
+      if (sag <= 0.01f) return 0f
+      val t = ((x - xMin) / spanX).coerceIn(0f, 1f)
+      val u = uStart + t * (uEnd - uStart)
+      return -(sag * 0.5f * PI.toFloat() * duDx) * sin(PI * u).toFloat()
+    }
+
+    fun mapX(x: Float, yOff: Float): Float {
+      val sl = slope(x)
+      if (sl == 0f) return x
+      val invLen = 1f / sqrt(1f + sl * sl)
+      return x - yOff * sl * invLen
+    }
+
+    fun mapY(x: Float, rowMidY: Float, yOff: Float): Float {
+      val by = rowMidY + curveY(x)
+      val sl = slope(x)
+      if (sl == 0f) return by + yOff
+      val invLen = 1f / sqrt(1f + sl * sl)
+      return by + yOff * invLen
+    }
+  }
+
+  private data class LayoutMetrics(
+    val isSplit: Boolean,
+    val isCurved: Boolean,
+    val rowH: Float,
+    val gap: Float,
+    val rowPitch: Float,
+    val sag: Float,
+    val splitGapW: Float,
   )
 
   var listener: Listener? = null
@@ -157,10 +240,117 @@ class QwertyKeyboardView @JvmOverloads constructor(
     bottomRow("ABC", QKeyType.TO_ALPHA),
   )
 
+  private fun splitBottomRow(leftLabel: String, leftType: QKeyType): SplitRow = SplitRow(
+    left = listOf(
+      QKey(leftLabel, leftType, weight = 1.3f),
+      QKey("🌐", QKeyType.TO_ARC12, weight = 1.1f),
+      QKey(",", weight = 0.9f),
+      QKey("Space", QKeyType.SPACE, weight = 2.2f),
+    ),
+    right = listOf(
+      QKey("Space", QKeyType.SPACE, weight = 2.2f),
+      QKey(".", weight = 0.9f),
+      QKey("改行", QKeyType.ENTER, weight = 1.9f),
+    ),
+  )
+
+  private val splitAlphaRows: List<SplitRow> = listOf(
+    SplitRow(
+      left = listOf("1", "2", "3", "4", "5").map { QKey(it) },
+      right = listOf("6", "7", "8", "9", "0").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf("q", "w", "e", "r", "t").map { QKey(it) },
+      right = listOf("y", "u", "i", "o", "p").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf("a", "s", "d", "f", "g").map { QKey(it) },
+      right = listOf("h", "j", "k", "l").map { QKey(it) },
+      rightInnerInsetFrac = 0.14f,
+    ),
+    SplitRow(
+      left = listOf(
+        QKey("⇧", QKeyType.SHIFT, weight = 1.35f),
+        QKey("z"), QKey("x"), QKey("c"), QKey("v"),
+      ),
+      right = listOf(
+        QKey("b"), QKey("n"), QKey("m"),
+        QKey("⌫", QKeyType.BACKSPACE, weight = 1.45f),
+      ),
+    ),
+    splitBottomRow("!#1", QKeyType.TO_SYM1),
+  )
+
+  private val splitSym1Rows: List<SplitRow> = listOf(
+    SplitRow(
+      left = listOf("1", "2", "3", "4", "5").map { QKey(it) },
+      right = listOf("6", "7", "8", "9", "0").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf("+", "×", "÷", "=", "/").map { QKey(it) },
+      right = listOf("_", "<", ">", "[", "]").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf("!", "@", "#", "$", "%").map { QKey(it) },
+      right = listOf("^", "&", "*", "(", ")").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf(
+        QKey("1/2", QKeyType.TO_SYM2, weight = 1.35f),
+        QKey("-"), QKey("'"), QKey("\""), QKey(":"),
+      ),
+      right = listOf(
+        QKey(";"), QKey(","), QKey("?"),
+        QKey("⌫", QKeyType.BACKSPACE, weight = 1.45f),
+      ),
+    ),
+    splitBottomRow("ABC", QKeyType.TO_ALPHA),
+  )
+
+  private val splitSym2Rows: List<SplitRow> = listOf(
+    SplitRow(
+      left = listOf("1", "2", "3", "4", "5").map { QKey(it) },
+      right = listOf("6", "7", "8", "9", "0").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf("`", "~", "\\", "|", "{").map { QKey(it) },
+      right = listOf("}", "€", "£", "¥", "₩").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf("°", "•", "○", "●", "□").map { QKey(it) },
+      right = listOf("■", "♠", "♡", "◇", "♣").map { QKey(it) },
+    ),
+    SplitRow(
+      left = listOf(
+        QKey("2/2", QKeyType.TO_SYM1, weight = 1.35f),
+        QKey("☆"), QKey("▪"), QKey("¤"), QKey("《"),
+      ),
+      right = listOf(
+        QKey("》"), QKey("¡"), QKey("¿"),
+        QKey("⌫", QKeyType.BACKSPACE, weight = 1.45f),
+      ),
+    ),
+    splitBottomRow("ABC", QKeyType.TO_ALPHA),
+  )
+
+  private var laidOutKeys: List<QKey> = emptyList()
+
+  private fun isLandscapeNow(): Boolean =
+    resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+  private fun isSplitMode(): Boolean =
+    config.qwertyLandscapeSplit && isLandscapeNow()
+
   private fun currentRows(): List<List<QKey>> = when (currentPage) {
     QPage.ALPHA -> alphaRows
     QPage.SYM1 -> sym1Rows
     QPage.SYM2 -> sym2Rows
+  }
+
+  private fun currentSplitRows(): List<SplitRow> = when (currentPage) {
+    QPage.ALPHA -> splitAlphaRows
+    QPage.SYM1 -> splitSym1Rows
+    QPage.SYM2 -> splitSym2Rows
   }
 
   private var palette: KeyboardPalette = KeyboardThemes.DARK
@@ -191,6 +381,7 @@ class QwertyKeyboardView @JvmOverloads constructor(
     color = Color.parseColor("#E5E7EB")
   }
   private val globeOval = RectF()
+  private val drawRect = RectF()
 
   init {
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
@@ -219,14 +410,19 @@ class QwertyKeyboardView @JvmOverloads constructor(
     invalidate()
   }
 
+  private fun applyTypography() {
+    val scale = config.fontScalePercent.coerceIn(70, 140) / 100f
+    val orientScale = if (isLandscapeNow()) 0.88f else 1f
+    val tf = KeyboardFontResolver.resolve(context, config.fontFamily)
+    textPaint.textSize = dp(18.5f) * scale * orientScale
+    textPaint.typeface = tf
+    fnTextPaint.textSize = dp(13.5f) * scale * orientScale
+    fnTextPaint.typeface = tf
+  }
+
   fun updateConfig(newConfig: ArcConfig) {
     config = newConfig
-    val scale = config.fontScalePercent.coerceIn(70, 140) / 100f
-    val tf = KeyboardFontResolver.resolve(context, config.fontFamily)
-    textPaint.textSize = dp(18.5f) * scale
-    textPaint.typeface = tf
-    fnTextPaint.textSize = dp(13.5f) * scale
-    fnTextPaint.typeface = tf
+    applyTypography()
     requestLayout()
     layoutKeys()
     invalidate()
@@ -240,11 +436,81 @@ class QwertyKeyboardView @JvmOverloads constructor(
     }
   }
 
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    clearTouch()
+    applyTypography()
+    requestLayout()
+    layoutKeys()
+    invalidate()
+  }
+
+  private fun computeLayoutMetrics(availWidthPx: Float): LayoutMetrics {
+    val landscape = isLandscapeNow()
+    val split = isSplitMode()
+    val rowH = if (landscape) {
+      dp((config.keyHeightDp * 0.64f).coerceIn(30f, 40f))
+    } else {
+      dp((config.keyHeightDp * 0.84f).coerceIn(40f, 52f))
+    }
+    val gap = if (landscape) dp(4f) else dp(5f)
+    val hPad = dp(4f)
+    val innerW = (availWidthPx - hPad * 2f).coerceAtLeast(dp(200f))
+    val splitGapW = if (split) {
+      val pct = config.qwertySplitGapPercent.coerceIn(10, 36) / 100f
+      (innerW * pct).coerceAtLeast(dp(40f))
+    } else {
+      0f
+    }
+
+    val curveDeg = config.qwertyCurveDeg.coerceIn(0f, 24f)
+    if (curveDeg <= 0.5f || availWidthPx <= 0f) {
+      return LayoutMetrics(
+        isSplit = split,
+        isCurved = false,
+        rowH = rowH,
+        gap = gap,
+        rowPitch = rowH + gap,
+        sag = 0f,
+        splitGapW = splitGapW,
+      )
+    }
+
+    val tanMax = tan(Math.toRadians(curveDeg.toDouble())).toFloat()
+    val halfW = if (split) ((innerW - splitGapW) * 0.5f).coerceAtLeast(dp(100f)) else innerW
+    // コサイン曲線の最大傾き（変曲点 u = ±0.5）が curveDeg になる sag を算出
+    val effectiveSpan = if (split) halfW * 1.45f else innerW
+    val maxSag = if (landscape) rowH * 0.78f else rowH * 1.15f
+    val sag = ((effectiveSpan / PI.toFloat()) * tanMax).coerceIn(0f, maxSag)
+    val actualMaxSlope = if (split) {
+      sag * 0.5f * PI.toFloat() / halfW
+    } else {
+      sag * PI.toFloat() / innerW
+    }
+    val cosMaxTilt = 1f / sqrt(1f + actualMaxSlope * actualMaxSlope)
+    val rowPitch = max(rowH + gap, (rowH + gap * 0.75f) / cosMaxTilt)
+    return LayoutMetrics(
+      isSplit = split,
+      isCurved = true,
+      rowH = rowH,
+      gap = gap,
+      rowPitch = rowPitch,
+      sag = sag,
+      splitGapW = splitGapW,
+    )
+  }
+
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     val w = MeasureSpec.getSize(widthMeasureSpec)
-    val rowH = dp((config.keyHeightDp * 0.84f).coerceIn(40f, 52f))
-    val gap = dp(5f)
-    val totalH = (dp(8f) + 5 * rowH + 4 * gap + dp(config.bottomMarginDp) + navBarBottomInsetPx).toInt()
+    val effectiveW = if (w > 0) w.toFloat() else resources.displayMetrics.widthPixels.toFloat()
+    val m = computeLayoutMetrics(effectiveW)
+    val topPad = dp(8f)
+    val bottomPad = dp(config.bottomMarginDp) + navBarBottomInsetPx
+    val totalH = if (m.isCurved) {
+      (topPad + m.sag + 4 * m.rowPitch + m.rowH + bottomPad).toInt()
+    } else {
+      (topPad + 5 * m.rowH + 4 * m.gap + bottomPad).toInt()
+    }
     setMeasuredDimension(w, totalH)
   }
 
@@ -253,32 +519,182 @@ class QwertyKeyboardView @JvmOverloads constructor(
     layoutKeys()
   }
 
+  private fun buildCurvedKeyPath(
+    outPath: Path,
+    mapper: CurveMapper,
+    x0: Float,
+    x1: Float,
+    rowMidY: Float,
+    rowH: Float,
+    cornerRadius: Float,
+  ) {
+    outPath.reset()
+    val kw = (x1 - x0).coerceAtLeast(2f)
+    val halfH = rowH * 0.5f
+    val cr = cornerRadius.coerceAtMost(min(kw, rowH) * 0.42f)
+    val steps = (kw / dp(14f)).toInt().coerceIn(3, 14)
+
+    val topStartX = x0 + cr
+    val topEndX = x1 - cr
+    outPath.moveTo(mapper.mapX(topStartX, -halfH), mapper.mapY(topStartX, rowMidY, -halfH))
+    for (i in 1..steps) {
+      val x = topStartX + (topEndX - topStartX) * (i.toFloat() / steps)
+      outPath.lineTo(mapper.mapX(x, -halfH), mapper.mapY(x, rowMidY, -halfH))
+    }
+
+    // 右上角丸
+    outPath.quadTo(
+      mapper.mapX(x1, -halfH), mapper.mapY(x1, rowMidY, -halfH),
+      mapper.mapX(x1, -halfH + cr), mapper.mapY(x1, rowMidY, -halfH + cr),
+    )
+    // 右辺
+    outPath.lineTo(mapper.mapX(x1, halfH - cr), mapper.mapY(x1, rowMidY, halfH - cr))
+    // 右下角丸
+    outPath.quadTo(
+      mapper.mapX(x1, halfH), mapper.mapY(x1, rowMidY, halfH),
+      mapper.mapX(topEndX, halfH), mapper.mapY(topEndX, rowMidY, halfH),
+    )
+
+    // 下辺（右→左）
+    for (i in 1..steps) {
+      val x = topEndX - (topEndX - topStartX) * (i.toFloat() / steps)
+      outPath.lineTo(mapper.mapX(x, halfH), mapper.mapY(x, rowMidY, halfH))
+    }
+
+    // 左下角丸
+    outPath.quadTo(
+      mapper.mapX(x0, halfH), mapper.mapY(x0, rowMidY, halfH),
+      mapper.mapX(x0, halfH - cr), mapper.mapY(x0, rowMidY, halfH - cr),
+    )
+    // 左辺
+    outPath.lineTo(mapper.mapX(x0, -halfH + cr), mapper.mapY(x0, rowMidY, -halfH + cr))
+    // 左上角丸
+    outPath.quadTo(
+      mapper.mapX(x0, -halfH), mapper.mapY(x0, rowMidY, -halfH),
+      mapper.mapX(topStartX, -halfH), mapper.mapY(topStartX, rowMidY, -halfH),
+    )
+    outPath.close()
+  }
+
+  private fun layoutSegment(
+    keys: List<QKey>,
+    segStartX: Float,
+    segEndX: Float,
+    rowMidY: Float,
+    rowH: Float,
+    gap: Float,
+    mapper: CurveMapper?,
+    cornerRadius: Float,
+    outList: MutableList<QKey>,
+  ) {
+    if (keys.isEmpty()) return
+    val totalWeight = keys.sumOf { it.weight.toDouble() }.toFloat()
+    val usableW = (segEndX - segStartX - (keys.size - 1) * gap).coerceAtLeast(dp(40f))
+    var x = segStartX
+    for (key in keys) {
+      val kw = usableW * (key.weight / totalWeight)
+      val x0 = x
+      val x1 = x + kw
+      val midX = (x0 + x1) * 0.5f
+
+      key.flatX0 = x0
+      key.flatX1 = x1
+      key.rowMidY = rowMidY
+      key.keyW = kw
+      key.keyH = rowH
+      key.curveMapper = mapper
+
+      if (mapper != null) {
+        key.cx = mapper.mapX(midX, 0f)
+        key.cy = mapper.mapY(midX, rowMidY, 0f)
+        key.rotationDeg = Math.toDegrees(atan(mapper.slope(midX).toDouble())).toFloat()
+        key.useCurvedPath = true
+        buildCurvedKeyPath(key.curvedPath, mapper, x0, x1, rowMidY, rowH, cornerRadius)
+      } else {
+        key.cx = midX
+        key.cy = rowMidY
+        key.rotationDeg = 0f
+        key.useCurvedPath = false
+      }
+      outList.add(key)
+      x += kw + gap
+    }
+  }
+
   private fun layoutKeys() {
     val w = width.toFloat()
     val h = height.toFloat()
     if (w <= 0f || h <= 0f) return
 
     val hPad = dp(4f)
-    val gap = dp(5f)
     val topPad = dp(8f)
-    val bottomPad = dp(config.bottomMarginDp) + navBarBottomInsetPx
-    val availH = (h - topPad - bottomPad).coerceAtLeast(dp(180f))
-    val rows = currentRows()
-    val rowH = (availH - (rows.size - 1) * gap) / rows.size
+    val cr = dp(7f)
+    val m = computeLayoutMetrics(w)
+    val rowH = m.rowH
+    val gap = m.gap
+    val row0MidY = topPad + rowH * 0.5f
+    val all = ArrayList<QKey>(56)
 
-    rows.forEachIndexed { rIdx, row ->
-      val y0 = topPad + rIdx * (rowH + gap)
-      val y1 = y0 + rowH
-      val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
-      val sideInset = if (currentPage == QPage.ALPHA && rIdx == 2) (w - hPad * 2f) * 0.05f else 0f
-      val usableW = w - hPad * 2f - sideInset * 2f - (row.size - 1) * gap
-      var x = hPad + sideInset
-      for (key in row) {
-        val kw = usableW * (key.weight / totalWeight)
-        key.rect.set(x, y0, x + kw, y1)
-        x += kw + gap
+    if (m.isSplit) {
+      val innerW = (w - hPad * 2f).coerceAtLeast(dp(200f))
+      val halfW = ((innerW - m.splitGapW) * 0.5f).coerceAtLeast(dp(100f))
+      val leftX0 = hPad
+      val leftX1 = hPad + halfW
+      val rightX0 = w - hPad - halfW
+      val rightX1 = w - hPad
+
+      val leftMapper = if (m.isCurved) CurveMapper(leftX0, leftX1, -1f, 0f, m.sag) else null
+      val rightMapper = if (m.isCurved) CurveMapper(rightX0, rightX1, 0f, 1f, m.sag) else null
+
+      currentSplitRows().forEachIndexed { rIdx, splitRow ->
+        val rowMidY = row0MidY + rIdx * m.rowPitch
+        layoutSegment(
+          keys = splitRow.left,
+          segStartX = leftX0,
+          segEndX = leftX1,
+          rowMidY = rowMidY,
+          rowH = rowH,
+          gap = gap,
+          mapper = leftMapper,
+          cornerRadius = cr,
+          outList = all,
+        )
+        val rightInset = halfW * splitRow.rightInnerInsetFrac
+        layoutSegment(
+          keys = splitRow.right,
+          segStartX = rightX0 + rightInset,
+          segEndX = rightX1,
+          rowMidY = rowMidY,
+          rowH = rowH,
+          gap = gap,
+          mapper = rightMapper,
+          cornerRadius = cr,
+          outList = all,
+        )
+      }
+    } else {
+      val fullX0 = hPad
+      val fullX1 = w - hPad
+      val fullMapper = if (m.isCurved) CurveMapper(fullX0, fullX1, -1f, 1f, m.sag) else null
+
+      currentRows().forEachIndexed { rIdx, row ->
+        val rowMidY = row0MidY + rIdx * m.rowPitch
+        val sideInset = if (currentPage == QPage.ALPHA && rIdx == 2) (fullX1 - fullX0) * 0.05f else 0f
+        layoutSegment(
+          keys = row,
+          segStartX = fullX0 + sideInset,
+          segEndX = fullX1 - sideInset,
+          rowMidY = rowMidY,
+          rowH = rowH,
+          gap = gap,
+          mapper = fullMapper,
+          cornerRadius = cr,
+          outList = all,
+        )
       }
     }
+
+    laidOutKeys = all
   }
 
   private fun displayLabel(key: QKey): String {
@@ -318,66 +734,129 @@ class QwertyKeyboardView @JvmOverloads constructor(
     var needsNext = false
     val cr = dp(7f)
 
-    for (row in currentRows()) {
-      for (key in row) {
-        val isActive = key == activeKey
-        val fill = when {
-          isActive -> activePaint
-          key.type == QKeyType.ENTER -> accentEnterPaint
-          key.type == QKeyType.SHIFT && (shiftOnce || capsLock) -> activePaint
-          key.type != QKeyType.CHAR && key.type != QKeyType.SPACE -> fnPaint
-          else -> keyPaint
-        }
+    for (key in laidOutKeys) {
+      val isActive = key == activeKey
+      val fill = when {
+        isActive -> activePaint
+        key.type == QKeyType.ENTER -> accentEnterPaint
+        key.type == QKeyType.SHIFT && (shiftOnce || capsLock) -> activePaint
+        key.type != QKeyType.CHAR && key.type != QKeyType.SPACE -> fnPaint
+        else -> keyPaint
+      }
 
-        var scale = 1f
-        if (config.enableAnimations && isActive) {
-          val t = ((now - activePressStartMs) / 70f).coerceIn(0f, 1f)
-          scale = 1f - 0.07f * t
-          if (t < 1f) needsNext = true
-        }
+      var scale = 1f
+      if (config.enableAnimations && isActive) {
+        val t = ((now - activePressStartMs) / 70f).coerceIn(0f, 1f)
+        scale = 1f - 0.07f * t
+        if (t < 1f) needsNext = true
+      }
 
+      if (key.useCurvedPath) {
         canvas.save()
         if (scale != 1f) {
-          canvas.scale(scale, scale, key.rect.centerX(), key.rect.centerY())
+          canvas.scale(scale, scale, key.cx, key.cy)
         }
-        canvas.drawRoundRect(key.rect, cr, cr, fill)
-        canvas.drawRoundRect(key.rect, cr, cr, strokePaint)
-
-        val isOnAccent = isActive || key.type == QKeyType.ENTER || (key.type == QKeyType.SHIFT && (shiftOnce || capsLock))
-        if (key.type == QKeyType.TO_ARC12) {
-          globeIconPaint.color = if (isOnAccent) palette.textOnAccent else palette.textSecondary
-          val cx = key.rect.centerX()
-          val cy = key.rect.centerY()
-          val r = dp(9f)
-          canvas.drawCircle(cx, cy, r, globeIconPaint)
-          canvas.drawLine(cx - r, cy, cx + r, cy, globeIconPaint)
-          globeOval.set(cx - r * 0.48f, cy - r, cx + r * 0.48f, cy + r)
-          canvas.drawOval(globeOval, globeIconPaint)
-        } else {
-          val lbl = displayLabel(key)
-          val tp = if (lbl.length >= 2) fnTextPaint else textPaint
-          tp.color = when {
-            isOnAccent -> palette.textOnAccent
-            key.type != QKeyType.CHAR && key.type != QKeyType.SPACE -> palette.textSecondary
-            else -> palette.textPrimary
-          }
-          val yOff = -(tp.descent() + tp.ascent()) * 0.5f
-          canvas.drawText(lbl, key.rect.centerX(), key.rect.centerY() + yOff, tp)
-        }
+        canvas.drawPath(key.curvedPath, fill)
+        canvas.drawPath(key.curvedPath, strokePaint)
         canvas.restore()
+
+        canvas.save()
+        canvas.translate(key.cx, key.cy)
+        if (key.rotationDeg != 0f) {
+          canvas.rotate(key.rotationDeg)
+        }
+        if (scale != 1f) {
+          canvas.scale(scale, scale)
+        }
+      } else {
+        canvas.save()
+        canvas.translate(key.cx, key.cy)
+        if (scale != 1f) {
+          canvas.scale(scale, scale)
+        }
+        drawRect.set(-key.keyW * 0.5f, -key.keyH * 0.5f, key.keyW * 0.5f, key.keyH * 0.5f)
+        canvas.drawRoundRect(drawRect, cr, cr, fill)
+        canvas.drawRoundRect(drawRect, cr, cr, strokePaint)
       }
+
+      val isOnAccent = isActive || key.type == QKeyType.ENTER || (key.type == QKeyType.SHIFT && (shiftOnce || capsLock))
+      if (key.type == QKeyType.TO_ARC12) {
+        globeIconPaint.color = if (isOnAccent) palette.textOnAccent else palette.textSecondary
+        val r = dp(9f)
+        canvas.drawCircle(0f, 0f, r, globeIconPaint)
+        canvas.drawLine(-r, 0f, r, 0f, globeIconPaint)
+        globeOval.set(-r * 0.48f, -r, r * 0.48f, r)
+        canvas.drawOval(globeOval, globeIconPaint)
+      } else {
+        val lbl = displayLabel(key)
+        val tp = if (lbl.length >= 2) fnTextPaint else textPaint
+        tp.color = when {
+          isOnAccent -> palette.textOnAccent
+          key.type != QKeyType.CHAR && key.type != QKeyType.SPACE -> palette.textSecondary
+          else -> palette.textPrimary
+        }
+        val yOff = -(tp.descent() + tp.ascent()) * 0.5f
+        canvas.drawText(lbl, 0f, yOff, tp)
+      }
+      canvas.restore()
     }
 
     if (needsNext) postInvalidateOnAnimation()
   }
 
+  private fun hitTestKey(key: QKey, tx: Float, ty: Float, slop: Float): Float {
+    val mapper = key.curveMapper
+    val flatX: Float
+    val yOff: Float
+    if (mapper != null) {
+      var x = tx.coerceIn(mapper.xMin - slop, mapper.xMax + slop)
+      repeat(2) {
+        val by = key.rowMidY + mapper.curveY(x)
+        val sl = mapper.slope(x)
+        x = (tx + (ty - by) * sl).coerceIn(mapper.xMin - slop, mapper.xMax + slop)
+      }
+      val by = key.rowMidY + mapper.curveY(x)
+      val sl = mapper.slope(x)
+      flatX = x
+      yOff = (ty - by) * sqrt(1f + sl * sl)
+    } else {
+      flatX = tx
+      yOff = ty - key.rowMidY
+    }
+
+    val hh = key.keyH * 0.5f
+    if (flatX in (key.flatX0 - slop)..(key.flatX1 + slop) && abs(yOff) <= hh + slop) {
+      val ex = when {
+        flatX < key.flatX0 -> key.flatX0 - flatX
+        flatX > key.flatX1 -> flatX - key.flatX1
+        else -> 0f
+      }
+      val ey = (abs(yOff) - hh).coerceAtLeast(0f)
+      return hypot(ex, ey)
+    }
+    return -1f
+  }
+
   private fun findKeyAt(x: Float, y: Float): QKey? {
-    for (row in currentRows()) {
-      for (key in row) {
-        if (key.rect.contains(x, y)) return key
+    val slop = dp(2.5f)
+    var bestKey: QKey? = null
+    var bestOutDist = Float.MAX_VALUE
+    var bestCenterDist = Float.MAX_VALUE
+
+    for (key in laidOutKeys) {
+      val outDist = hitTestKey(key, x, y, slop)
+      if (outDist >= 0f) {
+        val centerDist = hypot(x - key.cx, y - key.cy)
+        if (outDist < bestOutDist - 0.01f ||
+          (abs(outDist - bestOutDist) <= 0.01f && centerDist < bestCenterDist)
+        ) {
+          bestOutDist = outDist
+          bestCenterDist = centerDist
+          bestKey = key
+        }
       }
     }
-    return null
+    return bestKey
   }
 
   private fun soundTypeFor(type: QKeyType): KeyboardFeedbackHelper.KeySoundType = when (type) {
@@ -404,7 +883,7 @@ class QwertyKeyboardView @JvmOverloads constructor(
         KeyboardFeedbackHelper.playKeyPress(this, config, soundTypeFor(key.type))
 
         if (key.type == QKeyType.CHAR) {
-          previewListener?.onShowSinglePreview(displayLabel(key), key.rect.centerX(), key.rect.centerY())
+          previewListener?.onShowSinglePreview(displayLabel(key), key.cx, key.cy)
         } else if (key.type == QKeyType.BACKSPACE) {
           if (config.enableSwipeDelete) {
             repeatHandler.removeCallbacks(backspaceRepeat)

@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -99,7 +100,10 @@ import com.arcflick.ime.model.LandscapeLayoutMode
 import com.arcflick.ime.model.UserDictionaryStore
 import com.arcflick.ime.ui.theme.ArcFlickTheme
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -831,6 +835,46 @@ private fun LayoutSettingsPage(
         valueText = "${config.keyGapDp.roundToInt()} dp",
         onValueChange = { v -> onUpdate { it.copy(keyGapDp = v) } },
       )
+    }
+
+    SettingsSectionHeader("QWERTY レイアウト")
+    SettingsGroup {
+      SettingsSliderRow(
+        title = "QWERTY のカーブ",
+        subtitle = "両端を垂直に密着させたまま中央へ滑らかに曲がる U 字カーブ",
+        value = config.qwertyCurveDeg,
+        valueRange = 0f..24f,
+        valueText = if (config.qwertyCurveDeg <= 0.5f) {
+          "0° (フラット)"
+        } else {
+          String.format(Locale.US, "%.0f°", config.qwertyCurveDeg)
+        },
+        onValueChange = { v ->
+          onUpdate { it.copy(qwertyCurveDeg = v.roundToInt().toFloat().coerceIn(0f, 24f)) }
+        },
+      )
+      SettingsDivider()
+      QwertyCurveMiniPreview(curveDeg = config.qwertyCurveDeg)
+      SettingsDivider()
+      SettingsSwitchRow(
+        title = "横画面で左右に分割",
+        subtitle = "横向き表示のときに QWERTY を左右 2 つに分けて両手で打ちやすくします",
+        checked = config.qwertyLandscapeSplit,
+        onCheckedChange = { v -> onUpdate { it.copy(qwertyLandscapeSplit = v) } },
+      )
+      if (config.qwertyLandscapeSplit) {
+        SettingsDivider()
+        SettingsSliderRow(
+          title = "分割時の中央スペース幅",
+          value = config.qwertySplitGapPercent.toFloat(),
+          valueRange = 10f..36f,
+          valueText = "${config.qwertySplitGapPercent}%",
+          onValueChange = { v ->
+            val stepped = ((v / 2f).roundToInt() * 2).coerceIn(10, 36)
+            onUpdate { it.copy(qwertySplitGapPercent = stepped) }
+          },
+        )
+      }
     }
 
     SettingsSectionHeader("余白")
@@ -1671,5 +1715,119 @@ private fun ChevronRightIcon(tint: Color) {
       lineTo(w * 0.36f, h * 0.80f)
     }
     drawPath(path, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+  }
+}
+
+@Composable
+private fun QwertyCurveMiniPreview(curveDeg: Float) {
+  val keyFill = MaterialTheme.colorScheme.surfaceContainerHighest
+  val fnFill = MaterialTheme.colorScheme.secondaryContainer
+  val enterFill = MaterialTheme.colorScheme.primary
+  val borderColor = MaterialTheme.colorScheme.outlineVariant
+
+  Canvas(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(104.dp)
+      .padding(horizontal = 16.dp, vertical = 10.dp),
+  ) {
+    val w = size.width
+    val h = size.height
+    if (w <= 0f || h <= 0f) return@Canvas
+
+    val rows = listOf(
+      List(10) { 1f },
+      List(10) { 1f },
+      List(9) { 1f },
+      listOf(1.45f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1.45f),
+      listOf(1.4f, 1.2f, 0.9f, 3.8f, 0.9f, 1.8f),
+    )
+    val gap = 2.5.dp.toPx()
+    val cr = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+    val stroke = Stroke(width = 0.75.dp.toPx())
+    val clampedDeg = curveDeg.coerceIn(0f, 24f)
+
+    if (clampedDeg <= 0.5f) {
+      val rowH = (h - 4f * gap) / 5f
+      rows.forEachIndexed { rIdx, weights ->
+        val y0 = rIdx * (rowH + gap)
+        val totalW = weights.sum()
+        val sideInset = if (rIdx == 2) w * 0.05f else 0f
+        val usableW = w - sideInset * 2f - (weights.size - 1) * gap
+        var x = sideInset
+        weights.forEachIndexed { kIdx, wt ->
+          val kw = usableW * (wt / totalW)
+          val fill = when {
+            rIdx == 4 && kIdx == weights.lastIndex -> enterFill
+            rIdx == 3 && (kIdx == 0 || kIdx == weights.lastIndex) -> fnFill
+            rIdx == 4 && kIdx <= 1 -> fnFill
+            else -> keyFill
+          }
+          drawRoundRect(fill, Offset(x, y0), Size(kw, rowH), cr)
+          drawRoundRect(borderColor, Offset(x, y0), Size(kw, rowH), cr, style = stroke)
+          x += kw + gap
+        }
+      }
+      return@Canvas
+    }
+
+    val tanMax = kotlin.math.tan(Math.toRadians(clampedDeg.toDouble())).toFloat()
+    val baseRowH = ((h - 4f * gap) / 5.7f).coerceIn(8.dp.toPx(), 15.dp.toPx())
+    val sag = ((w / kotlin.math.PI.toFloat()) * tanMax).coerceIn(0f, baseRowH * 1.15f)
+    val maxSlope = sag * kotlin.math.PI.toFloat() / w
+    val cosMaxTilt = 1f / kotlin.math.sqrt(1f + maxSlope * maxSlope)
+    val rowPitch = max(baseRowH + gap, (baseRowH + gap * 0.75f) / cosMaxTilt)
+    val contentH = sag + 4f * rowPitch + baseRowH
+    val scale = (h / contentH).coerceAtMost(1f)
+    val topOffset = (h - contentH * scale) * 0.5f
+    val rowHScaled = baseRowH * scale
+    val pitchScaled = rowPitch * scale
+    val sagScaled = sag * scale
+
+    fun curveY(x: Float): Float {
+      val u = ((x / w) * 2f - 1f).coerceIn(-1f, 1f)
+      return sagScaled * 0.5f * (1f + cos(kotlin.math.PI * u).toFloat())
+    }
+
+    fun slopeAt(x: Float): Float {
+      val u = ((x / w) * 2f - 1f).coerceIn(-1f, 1f)
+      return -(sagScaled * kotlin.math.PI.toFloat() / w) * sin(kotlin.math.PI * u).toFloat()
+    }
+
+    rows.forEachIndexed { rIdx, weights ->
+      val rowMidY = topOffset + rowHScaled * 0.5f + rIdx * pitchScaled
+      val sideInset = if (rIdx == 2) w * 0.05f else 0f
+      val totalWeight = weights.sum()
+      val usableW = (w - sideInset * 2f - (weights.size - 1) * gap).coerceAtLeast(20f)
+      var x = sideInset
+      weights.forEachIndexed { kIdx, wt ->
+        val kw = usableW * (wt / totalWeight)
+        val midX = x + kw * 0.5f
+        val cy = rowMidY + curveY(midX)
+        val rotDeg = Math.toDegrees(kotlin.math.atan(slopeAt(midX).toDouble())).toFloat()
+        val fill = when {
+          rIdx == 4 && kIdx == weights.lastIndex -> enterFill
+          rIdx == 3 && (kIdx == 0 || kIdx == weights.lastIndex) -> fnFill
+          rIdx == 4 && kIdx <= 1 -> fnFill
+          else -> keyFill
+        }
+        rotate(degrees = rotDeg, pivot = Offset(midX, cy)) {
+          drawRoundRect(
+            color = fill,
+            topLeft = Offset(midX - kw * 0.5f, cy - rowHScaled * 0.5f),
+            size = Size(kw, rowHScaled),
+            cornerRadius = cr,
+          )
+          drawRoundRect(
+            color = borderColor,
+            topLeft = Offset(midX - kw * 0.5f, cy - rowHScaled * 0.5f),
+            size = Size(kw, rowHScaled),
+            cornerRadius = cr,
+            style = stroke,
+          )
+        }
+        x += kw + gap
+      }
+    }
   }
 }
